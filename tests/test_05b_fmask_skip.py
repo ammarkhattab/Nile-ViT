@@ -95,6 +95,10 @@ def _run(tile_05b: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, *, fmas
 def test_unreadable_fmask_skips_the_date(
     tile_05b: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
+    # The scene has ONE date, so skipping it is 100% unreadable and the completeness
+    # gate would (correctly) exit 3. That is tested in test_05b_incomplete.py; here
+    # the gate is opened so this test isolates the Fmask behaviour.
+    monkeypatch.setenv("NILEVIT_MAX_UNREADABLE", "1.0")
     result = _run(tile_05b, monkeypatch, tmp_path, fmask_ok=False)
 
     assert result.exit_code == 0, result.output

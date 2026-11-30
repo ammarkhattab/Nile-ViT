@@ -75,6 +75,12 @@ console = Console()
 
 PATCH = 224
 
+# Exit code for "ran, but too many dates were unreadable to call this tile done".
+# Any non-zero exit keeps the (tile, year) out of tile_dataset's manifest, so the next
+# pass retries it; samples already written are kept and skipped on retry.
+EXIT_INCOMPLETE = 3
+DEFAULT_MAX_UNREADABLE = 0.25
+
 
 def is_colab() -> bool:
     """Return True if running inside a Google Colab kernel."""
@@ -391,6 +397,13 @@ def main(
     keep_compound: float = typer.Option(
         DEFAULT_KEEP_PROB[3], "--keep-compound", help="Keep frac for compound patches."
     ),
+    max_unreadable: float = typer.Option(
+        DEFAULT_MAX_UNREADABLE,
+        "--max-unreadable",
+        envvar="NILEVIT_MAX_UNREADABLE",
+        help="Exit 3 (tile NOT done) if more than this fraction of dates was unreadable. "
+        "Set 1.0 to accept whatever could be read.",
+    ),
 ) -> None:
     """Tile HLS imagery into 224x224 patches for one date or all dates."""
     if source not in ("disk", "stac"):
@@ -448,7 +461,7 @@ def main(
     else:
         dates = []
     if not dates:
-        where = str(hls_dir) if source == "disk" else f"PC STAC ({tile})"
+        where = str(hls_dir) if source == "disk" else f"STAC:{catalog or 'auto'} ({tile})"
         console.print(f"[red]ERROR[/red] no HLS scenes for {tile}/{year} from {where}.")
         raise typer.Exit(code=1)
 
@@ -704,6 +717,19 @@ def main(
             f"valid_pct mean {gdf['valid_pct'].mean():.3f}"
         )
         zds.close()
+
+    # ---- Completeness gate ----
+    # A provider outage makes most reads fail without crashing anything, so without
+    # this a tile that lost 15 of 19 dates exited 0 and was recorded as done - and a
+    # resumable driver never looks at a "done" tile again. Fail it instead; whatever
+    # was read is already written and is skipped (dup) on the retry.
+    unreadable = total_failed_dates / len(dates)
+    if unreadable > max_unreadable:
+        console.print(
+            f"[red]INCOMPLETE[/red] {tile}/{year}: {total_failed_dates}/{len(dates)} dates "
+            f"unreadable (> {max_unreadable:.0%}); not marking done - re-run to retry."
+        )
+        raise typer.Exit(code=EXIT_INCOMPLETE)
 
 
 if __name__ == "__main__":
