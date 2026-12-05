@@ -1,25 +1,25 @@
 {
-  "scope": "global over 540 packaged tiles, years ['2018', '2019', '2020', '2021', '2022', '2023', '2024']",
-  "triggering_year": 2018,
-  "n_tiles": 540,
+  "scope": "global over 568 packaged tiles, years ['2017', '2018', '2019', '2020', '2021', '2022', '2023', '2024']",
+  "triggering_year": 2017,
+  "n_tiles": 568,
   "counts": {
-    "0": 195879621,
-    "1": 300327849,
-    "2": 327076761,
-    "3": 129781500
+    "0": 227185710,
+    "1": 330717484,
+    "2": 346108748,
+    "3": 148218360
   },
-  "selected_sample_compound_fraction": 0.1361726644644198,
+  "selected_sample_compound_fraction": 0.14086114011189158,
   "note": "selected_sample_compound_fraction is a DATASET statistic (D7 enrichment), NOT the \u00a74.4 gate - run scripts/data/check_gate.py for that.",
   "class_weights_median_freq": [
-    1.2666133094059846,
-    0.8261096525883619,
-    0.7585489542009988,
-    1.9117034014863445
+    1.2278571438318018,
+    0.8434739936519352,
+    0.805965173119519,
+    1.8820313286424166
   ],
   "class_weights_inverse": [
-    1.2163921470421877,
-    0.7933544409662788,
-    0.7284725213174041,
-    1.835904445163602
+    1.1578966630427592,
+    0.7954147821830914,
+    0.7600431281211072,
+    1.7747975048435296
   ]
 }
