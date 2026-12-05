@@ -1,99 +1,124 @@
-# Nile-ViT — Project Status & Gap Audit
+# Nile-ViT: project status and gap audit
 
-Snapshot of every milestone (PRD §13), what is **done / in-progress / blocked /
-delayed / not-started**, and the dependency gating each open item. PRD rule holds:
-each milestone has one **binary** acceptance and **no concurrent forward motion**
-past an unmet gate.
+Snapshot of every milestone (PRD §13): what is **done / open / not started**, and what each
+open item depends on. The PRD rule still holds: every milestone has one **binary**
+acceptance, and there is **no concurrent forward motion** past an unmet gate.
+
+**As of 2026-12-05.** M4 is **closed** (`ccfc738`, pushed). Next up: **M5**.
+Deviations and deferred items are listed in full in **`DEVIATIONS_AND_DEFERRED.md`**; this
+file only summarises them.
 
 ## Milestone status
 
 | # | Milestone | Acceptance (PRD §13) | Status | Blocking dependency |
 |---|---|---|---|---|
-| M0 | Repo bootstrapped | `uv sync && pytest` | ✅ done | — |
-| M1 | Prithvi smoke test | burn-scars F1 within 5 pp | ✅ done | — |
-| M2 | ROI data pulled | 4 sources present 2023 | ✅ done | — |
-| M3 | 2023 labels | class-3 prevalence ∈ [0.5%,8%] | ✅ done (`96e2dd5`) | — |
-| — | Script 07 splits | leak-check pytest passes | ✅ done (`1ef8b75`) | — |
-| **M4** | **Full dataset built** | 8 yr × ROI tiled + leak-check | 🟡 **partial** | HLS 05b STAC seam + 8-yr pulls |
-| M5 | HF published | `load_dataset()` works | ⛔ not started | M4 |
-| M6 | Baselines | 5 baselines + W&B | ⛔ not started | M4/M5 |
-| M7 | Nile-ViT v0 | macro-F1 ≥ 0.55 | ⛔ not started | M6; fusion §5.1/5.2 |
-| M8 | Ablations | 4 fusion × 2 bb × 3 seeds | ⛔ not started | M7 |
-| M9 | OOD + temporal | R5+R6 or documented | ⛔ not started | M7/M8; OOD tiles |
-| M10 | Lead-time | R7 or pivot | ⛔ not started | M9 |
-| M11 | Demo | Gradio ≤ 15 s | ⛔ not started | M7+ |
-| M12 | Paper v1 | 4-page CCAI | ⛔ not started | M9/M10 |
-| M13 | Submission | camera-ready + public | ⛔ not started | M12 |
+| M0 | Repo bootstrapped | `uv sync && pytest` on a fresh box | ✅ done | — |
+| M1 | Prithvi smoke test | TerraTorch burn-scars demo, F1 within 5 pp | ✅ done | — |
+| M2 | ROI data pulled | 4 sources present for 2023 | ✅ done | — |
+| M3 | 2023 labels | class-3 prevalence in [0.5%, 8%] + Aug sanity check | ✅ done (`96e2dd5`) | — |
+| M4 | **Full dataset built** | 8 yr × full ROI tiled, labels, splits, leak-check passes | ✅ **done (`ccfc738`)** | — |
+| M5 | HF dataset published | `load_dataset(...)` works | ⏭ **next** | X2 (T=1 vs T=3) + X3 (format) decisions |
+| M6 | Baselines table | 5 baselines + W&B + README | ⛔ not started | M5; loader / DataModule |
+| M7 | Nile-ViT v0 | macro-F1 ≥ 0.55 (any fusion) | ⛔ not started | M6; fusion module; X2 |
+| M8 | Ablations | 4 fusion × 2 backbones × 3 seeds + CIs | ⛔ not started | M7 |
+| M9 | OOD + temporal | R5 + R6 thresholds OR documented | ⛔ not started | M7/M8; **R6 data does not exist (X1)**; Q5 open |
+| M10 | Lead time | R7 threshold OR pivot narrative | ⛔ not started | M9; curated events (Q6); label lag (B4) |
+| M11 | Demo live | Gradio Space, (date, lat, lon) → map ≤ 15 s | ⛔ not started | M7+ |
+| M12 | Paper draft v1 | 4-page LaTeX, figures, review | ⛔ not started | M9/M10 |
+| M13 | Submission ready | camera-ready + public code/data/space | ⛔ not started | M12 |
 
-## M4 — done vs. outstanding
+## M4 closure evidence
 
-**Done & validated (committed):**
-- §4.3 schema, label packaging (design A), meteo packaging, dataset assembly +
-  §4.5 leak-check gate (buffer/none excluded). Proof: 2023 T36RUU, 504 members.
-- **ROI tile coverage** — `configs/roi_tiles.json`, 160 ROI + 238 OOD from the MGRS
-  grid; land-pruned to **81 land ROI tiles** (79 ocean/no-data) via the M3 mask (F1).
-- **HLS STAC streaming layer** — `nilevit/hls_stac.py` + `nilevit/hls_bands.py`:
-  search both PC collections (`hls2-s30`/`hls2-l30`, anonymous), map bands→signed
-  COG hrefs, group one-scene-per-date, build the reproducibility manifest.
-  Offline-tested (8) + **live smoke test passed** (T36RUU 2023-08 → 20 streamable
-  scenes). See F2.
-- 62 offline tests green.
+**Acceptance (assembly report): schema = PASS · spatial_leak = PASS · temporal_leak = PASS.**
+**§4.4 gate (`check_gate.py`): pooled compound = 0.691% → PASS** ([0.5%, 8%]).
 
-**Outstanding (network-bound):**
-1. **Cheap-source pulls 2017–2022 + 2024** — `scripts/pull_year.py` × 7 (idempotent,
-   full ROI). *Runnable today, no code needed.*
-2. **05b `--source stac` read-path** — the one remaining pipeline change: 05b tiles
-   from STAC hrefs instead of disk. Design ready (see below); needs the full 05b to
-   edit the seam without disturbing the validated disk path.
-3. **Full-scale tiling + packaging** over 81 tiles × 8 yr via streaming; recompute
-   class weights + meteo norm.
-4. **Assemble + judge the §4.4 gate** on the full dataset (compound ∈ [0.5%,8%]).
+| | |
+|---|---|
+| Members | **21,587** from 622 tile-year sidecars (`data/processed/dataset_v1.parquet`) |
+| Buffer excluded | 14,962 (41% of in-ROI packaged samples) |
+| Spatial split | train 14,068 / val 3,077 / test 4,442 |
+| Temporal split (R5) | train 16,091 (2017–22) / test 2,690 (2023) / ood_time 2,806 (2024) |
+| Regions | em_shelf 19,558 / delta 1,252 / n_coast 777 |
+| Per year | 2017 2,049 · 2018 2,286 · 2019 1,576 · 2020 2,755 · 2021 3,938 · 2022 3,487 · 2023 2,690 · 2024 2,806 |
+| Natural labels (pooled) | none 61.253% · drought 34.545% · heat 3.511% · compound 0.691% |
+| Compound per year | 0.417 · 0.227 · 0.352 · 0.747 · 1.282 · 0.441 · 0.746 · 1.251 (%) for 2017→2024 |
+| Class weights | median_freq `[1.2279, 0.8435, 0.806, 1.882]`, pooled over 568 contributing tile-years |
+| Meteo norm | fit on the 14,068 train samples |
+| Selected-sample compound share | 14.09% (D7 enrichment; **not** the gate) |
+| Tiles | 160 enumerated → 89 land tiles; 622 of 712 possible tile-years have a store |
 
-## Found issues
+## What M4 delivered (code, all committed)
 
-- **F1 — ROI coverage was Delta-only (FIXED).** 5 hand-typed tiles → 160 ROI (81
-  land) from the MGRS grid; E-Med shelf (compound region) was entirely missing;
-  `T35RPN` (below 30°N) wrongly included. Dep: `uv add mgrs`.
-- **F2 — HLS strategy resolved to STAC streaming (§10.3).** Bulk download rejected:
-  81 land tiles × 8 yr × any season = **0.9–3.7 TB raw, 12–45× over the 80 GB
-  budget**. §10.3 mandates fetch-once + stream via Planetary-Computer STAC. 05b will
-  read bands on demand (`--source stac`); raw scenes never persisted; the ~80 GB
-  becomes the tiled-Zarr cache. The `(tile,date,sensor,{band:href})` manifest is the
-  NeurIPS reproducibility artifact. Collections + asset codes confirmed via the live
-  probe; anonymous signing works (PC_SDK_SUBSCRIPTION_KEY optional, lifts rate limit
-  for the full pull).
+- `nilevit/roi_tiles.py` + `make_roi_tiles.py`: MGRS enumeration, land pruning, phantom
+  validation, forward-sampled bboxes.
+- `nilevit/hls_stac.py` + `hls_bands.py`: dual-catalog STAC (PC ≥ 2020, CMR < 2020) with
+  retries and timeouts on open, search and read.
+- `scripts/data/05b_tile.py`: streaming tiler, D7 selection, Fmask-unreadable skip,
+  completeness gate (exit 3).
+- `tile_dataset.py` (resumable manifest), `package_dataset.py` (labels + meteo + pooled
+  global statistics, `EMPTY` status), `assemble_dataset.py` (schema and leak gates,
+  `temporal_split`), `check_gate.py` (§4.4 on natural labels).
+- `04_download_modis.py`: integrity check + atomic writes.
+- Full test suite green at closure (last count reported: 368 passed).
 
-## 05b `--source stac` — design (ready to build once full 05b in hand)
+## Found issues and incidents during M4 (all resolved)
 
-Disk-dependence is localized to 3 seam points; the patch loop (grid, cloud/valid
-fractions, transformer, Zarr/Parquet append, `known_ids` idempotency) is
-source-agnostic and untouched:
-1. `hls_dir.exists()` guard — skipped when `source=stac`.
-2. Date enumeration — disk glob `*.B04.tif` vs. `hls_stac.search_hls_items` +
-   `hrefs_by_date` → `{date: {sensor, hrefs}}`.
-3. Per-date band open — disk `band_path`+`open_rasterio(local)` vs.
-   `open_rasterio(hrefs[band])` (signed COG; drop-in — same `.rio.crs/.x/.y/.values`).
-Also: 05b switches its band-map import to `nilevit.hls_bands` (removes the duplicate;
-drift-guard test already protects it). New flags: `--source {disk,stac}` (default
-disk), `--cloud-max` (STAC only). Validation: tile one real date via STAC on
-Ammar's machine, confirm the Zarr matches the disk-built proof.
+- **F1, Delta-only tile list.** Five hand-typed tiles missed the E-Med shelf → programmatic
+  enumeration (160 → 89 land tiles).
+- **MGRS band-edge bbox bug.** ~20% of tiles searched the wrong area and silently yielded
+  nothing → forward-sampled bboxes (+0.15° pad).
+- **Phantom tiles** (e.g. `T34REA`) → `--validate-hls` dropped 11.
+- **Global-statistics overwrite footgun** (clobbered class weights twice) → pooled
+  aggregation + `MIN_POOL_TILES` guard.
+- **`temporal_split` never applied** → added at assembly.
+- **CMR fragility.** HTML error pages, truncated COG reads, catalog-open hangs, and a
+  **CMR-STAC outage around 24–26 Nov 2026** → retries, timeouts, completeness gate; affected
+  2017 tiles were re-tiled.
+- **Disk full mid-2019 tiling** (Errno 28) → space freed.
+- **2019 data loss** (sidecars vanished; cause unknown) → re-tiled from CMR.
+- **9 corrupt 2017 MODIS files** → integrity check, re-downloaded.
+- **Tiling manifest wiped** by a bad filter → restored from `tiling_manifest.json.bak`.
+- **Repo moved F: → D:** → uv trampoline broke; venv rebuilt (`uv sync --extra dev`,
+  `UV_LINK_MODE=copy`), `pre-commit install` re-run.
 
-## Deferrals / deviations (safe)
+## Known deviations (summary; full register in `DEVIATIONS_AND_DEFERRED.md`)
 
-- Nov/Dec 2022 backfill (4 winter-2023 label dates) — optional, low priority.
-- B2: CHIRPS v2-monthly, ERA5-Land for heat/chirts channels (z-score cancels bias).
-- M4-D1 sidecar Zarr stores; merge-vs-sidecar decided at full assembly (M5 shards).
-- One 2023 land reference raster is valid for all years (sea/land static).
+STAC streaming with two catalogs (A1–A2) · CHIRPS v2 monthly baseline (A3) · ERA5-Land
+instead of CHIRTS, with the `chirts_*` channel names kept (A4) · 0.05° labels → uniform
+patches (B1) · Gaussian SPEI-like over 3 calendar months (B2–B3) · 16-day label cadence and
+up to 15 days of label lag (B4) · Jan/Feb gaps (B5) · single-day heat, no duration rule (B7) ·
+gate on natural labels (B8) · D7 sampling (C1) · **T=1, not T=3 (C3)** · sidecar Zarr +
+Parquet, no WebDataset (C4) · meteo point series (C5) · 41% buffer exclusion (D1) ·
+**no `ood` split / NW-Africa region (D3)**.
 
-## Kill-criteria (PRD §13.1)
+## Open decisions before or at M5 (must be settled first)
 
-M3 passed → no subsidence pivot. No baseline ≥ 0.55 (M7) → dataset+baselines paper.
-Cross-attn < late-fusion + 3 pp → FiLM fallback. M9 OOD fails → in-distribution only.
-Lead-time (5–14 d before indices cross) is the scientific hook (R7).
+1. **X2: T=1 vs T=3 imagery.** Either record T=1 as the dataset and set
+   `backbone_num_frames: 1`, or add the t−30d / t+15d frames before publishing. This freezes
+   the published schema.
+2. **X3: HF format.** Parquet shards (HF-native, simplest `load_dataset`) vs WebDataset
+   (PRD §4.3) vs the Zarr store plus a loading script. Rough raw size for T=1:
+   images ~13 GB (21,587 × 6×224×224 uint16), labels ~1.1 GB, meteo ~54 MB, before
+   compression.
+3. **Publish buffer samples?** They carry valid labels but break §4.5 spacing. Default:
+   leave them out, or publish them only as a separate, clearly marked split.
+4. **Licences and attribution** for HLS, ERA5-Land (Copernicus), CHIRPS and MODIS: check
+   each before publishing and record them in the data card.
 
-## Immediate next actions
+## Kill-criteria reminders (PRD §13.1)
 
-1. Run cheap-source pulls (today): `pull_year` 2017–2022 + 2024.
-2. Build 05b `--source stac` seam (need full 05b), validate one date vs. proof.
-3. Stream-tile 81 tiles × 8 yr; package; assemble; **judge §4.4 gate**.
-4. Optional: Nov/Dec 2022 backfill. Then M5.
+- M3 passed → no pivot to subsidence.
+- No model ≥ 0.55 macro-F1 at M7 → "dataset + baselines" paper (NeurIPS D&B).
+- Cross-attention < late fusion + 3 pp compound-F1 → fall back to FiLM and reframe.
+- M9 OOD fails → in-distribution only, documented honestly.
+- R7 lead time (events flagged 5–14 days before the indices cross) is the scientific hook.
+
+## Immediate next actions (in order)
+
+1. Settle decisions 1–4 above (owner: Ammar).
+2. Finish `docs/DATA_CARD.md` (draft exists) with the format and licences chosen.
+3. Build `scripts/data/08_publish_hf_dataset.py` → `ammarkhattab/nile-compound-2017-2024`;
+   acceptance is `datasets.load_dataset(...)` working from a clean environment.
+4. P2 cleanups that touch reproducibility (Y1 CMR IDs, Y2 CHIRPS integrity, Y7 LST versions,
+   Y10 climatology checks) before the recipe is published.
+5. Then M6 (baselines + DataModule).

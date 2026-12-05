@@ -1,70 +1,81 @@
-# HLS via Planetary-Computer STAC streaming (M4)
+# HLS via STAC streaming (M4)
 
-Why the dataset streams HLS instead of shipping pixels, how it's wired, the
-evidence it works, and the exact recipe to re-tile from public data. This is the
-reproducibility contract for the NeurIPS Datasets & Benchmarks release.
+Why the dataset streams HLS instead of shipping pixels, how it's wired, the evidence that it
+works, and the exact recipe to re-tile from public data. This is the reproducibility contract
+for the NeurIPS Datasets & Benchmarks release.
+
+> **Updated 2026-12-05 (M4 closed).** Added the second catalog (NASA CMR for 2017–2019), the
+> hardening, and a corrected recipe. The original text said "no credentials required",
+> which is only true for 2020 onward.
 
 ## Decision (F2): stream, don't bulk-download
 
-PRD §10.3 caps raw HLS at ~80 GB and says, twice, *"do not re-download raw HLS more
-than once… cache via stackstac or use Microsoft PC's STAC streaming directly."*
+PRD §10.3 caps raw HLS at ~80 GB and says, twice, *"do not re-download raw HLS more than
+once… cache via stackstac or use Microsoft PC's STAC streaming directly."*
 
-Bulk download is infeasible at ROI scale: **81 land tiles × 8 years × any season =
-0.9–3.7 TB** of raw HLS (measured cadence ~12 cloud-filtered acquisitions/month,
-~50–80 MB per tile-date), i.e. **12–45× over budget**. Streaming is the only path
-that satisfies full coverage + the 80 GB budget + the §4.4 compound gate at once —
-and it is what a D&B reviewer wants: "re-tile from public STAC + manifest" is far
-more reproducible than a multi-TB personal drive. So raw scenes are **never
-persisted**; the ~80 GB budget becomes the tiled-Zarr cache.
+Bulk download does not fit at ROI scale: **the land tiles × 8 years = 0.9–3.7 TB** of raw HLS
+(~12 cloud-filtered acquisitions per month, ~50–80 MB per tile-date), **12–45× over budget**.
+Streaming is the only approach that gives full coverage, stays inside the budget and allows
+the §4.4 gate to be met. It is also what a D&B reviewer wants: "re-tile from public STAC +
+manifest" is far more reproducible than a multi-TB personal drive. Raw scenes are **never
+stored**.
+
+## Two catalogs
+
+| Years | Catalog | Collections | Auth |
+|---|---|---|---|
+| **2020 →** | Microsoft Planetary Computer | `hls2-s30` / `hls2-l30` | anonymous (`planetary_computer.sign`; `PC_SDK_SUBSCRIPTION_KEY` optional, only raises rate limits) |
+| **2017–2019** | NASA CMR-STAC / LP DAAC | `HLSS30.v2.0` / `HLSL30.v2.0` (NASA now lists `HLSS30_2.0` / `HLSL30_2.0`; switch pending, Y1) | **Earthdata login** (`~/.netrc` or `~/_netrc`; `configure_earthdata_gdal()` sets the GDAL cookie and netrc options) |
+
+PC's HLS collections start on 2020-01-01, so CMR is the only source for the earlier years.
+`catalog_for_year()` chooses the catalog automatically; `--catalog` overrides it. **CMR is much
+less reliable**, hence the hardening below.
 
 ## Wiring
 
-- **`nilevit/hls_bands.py`** — canonical band map (Prithvi 6 bands → HLS asset codes,
-  S30 vs L30). Single source of truth; both the disk and STAC paths import it.
-- **`nilevit/hls_stac.py`** — `open_catalog` (anonymous PC signing), `search_hls_items`
-  (both collections, cloud-filtered, filtered to the exact tile id parsed from the
-  granule name), `item_band_hrefs` (assets → signed COG hrefs), `hrefs_by_date`
-  (one scene per date), `manifest_rows_for_items` (the publishable manifest).
-- **`scripts/data/05b_tile.py`** — `--source {disk,stac}` + `--cloud-max`. A "scene"
-  normalises either source to `(sensor, {band: source_str}, fmask_source)`; a source
-  string is a local path or a signed COG href, and `rioxarray.open_rasterio` reads
-  both identically. The entire patch loop (grid, cloud/valid fractions, Zarr/Parquet
-  append, `known_ids` idempotency) is **source-agnostic and unchanged**.
+- **`nilevit/hls_bands.py`:** canonical band map (Prithvi 6 bands → HLS asset codes, S30 vs
+  L30). The single source of truth.
+- **`nilevit/hls_stac.py`:** `open_catalog` (retried 4× with backoff, 30 s timeout), search
+  (exact-tile filter on the granule name, retried), `item_band_hrefs`, `hrefs_by_date`,
+  `manifest_rows_for_items` (the publishable provenance manifest), `read_band_with_retry`
+  (open and read retried together, 5×), and `configure_earthdata_gdal` (also sets GDAL HTTP
+  connect/read timeouts and a low-speed abort).
+- **`scripts/data/05b_tile.py`:** `--source {disk,stac}`, `--cloud-max`, D7 selection. A
+  "scene" is `(sensor, {band: source_str}, fmask_source)`, where the source is a local path or
+  a signed COG href. Robustness rules:
+  - catalog unreachable → that tile-year is skipped (empty), and the campaign continues;
+  - **unreadable Fmask → that date is skipped** (never treated as clear);
+  - **completeness gate:** more than 25% unreadable dates → exit code 3 and **not** marked
+    done, so the next run retries (`--max-unreadable`, env `NILEVIT_MAX_UNREADABLE`).
+- **`scripts/data/tile_dataset.py`:** runs 05b over (tile, year), resumable via
+  `data/interim/tiling_manifest.json`.
 
-Confirmed catalog facts (live probe): collections `hls2-s30` / `hls2-l30`; anonymous
-`planetary_computer.sign` works (`PC_SDK_SUBSCRIPTION_KEY` optional, only lifts the
-rate limit for the full pull); asset keys are raw band codes + `Fmask`; item ids are
-`HLS.<S30|L30>.<TILE>.<YYYYDDD>T…` (sensor + tile parse).
+## Validation evidence
 
-## Validation evidence (real, on-machine)
+- Original live proof: `05b --tile T36RUU --date 2023-08-01 --source stac` gave 256 patches
+  on a grid identical to the disk build, with `valid_pct 1.000`, no raw scene on disk, and an
+  idempotent re-run.
+- Full campaign: 622 tile-years tiled across 2017–2024 and assembled into the M4 dataset
+  (21,587 members, all gates PASS).
+- Resilience in practice: CMR HTML error pages, truncated COG reads, catalog-open hangs, and
+  a **CMR-STAC outage around 24–26 Nov 2026** were all absorbed by retries and the
+  completeness gate. Affected 2017 tiles were re-tiled after the outage. A few single dates
+  stay unreadable (`DEVIATIONS_AND_DEFERRED.md` Y6).
 
-- **Offline:** 11 unit tests (`test_hls_stac.py` 8, `test_05b_stac.py` 3) — sensor/tile
-  parsing, S30/L30 band-href mapping, missing-band rejection, exact-tile filtering,
-  one-scene-per-date grouping, canonical-map drift guard, disk-scene building, STAC
-  dispatch. Full suite 67 green.
-- **Live search:** T36RUU 2023-08 → 20 streamable scenes (S30+L30, <50% cloud), each
-  resolving all 6 bands + Fmask to signed hrefs.
-- **Live tile (the end-to-end proof):**
-  `05b --tile T36RUU --date 2023-08-01 --source stac` streamed the scene and wrote
-  256 patches (16×16, 224², 6 bands, uint16) — **identical grid to the disk build** —
-  with `valid_pct 1.000`, `cloud_pct 0.008`, regions `em_shelf 192 / delta 64`, and
-  **no raw scene on disk**. Re-running reported `256 already indexed; skipping` —
-  idempotent resume holds across the streaming source.
+## Reproducibility recipe (for the data card)
 
-## Reproducibility recipe (for the dataset card)
+1. `configs/roi_tiles.json`: 160 ROI tiles (89 land) + 238 OOD, from the MGRS grid.
+2. Credentials: **Earthdata login for 2017–2019** (CMR); none needed for 2020+ (PC).
+3. For each year: `uv run python scripts/data/tile_dataset.py --years <year>` (runs
+   `05b --source stac`; re-run until no tile-year exits as INCOMPLETE).
+4. Labels, meteo and assembly then run the same way on the tiled output (M4 packaging).
+5. The `(tile, date, sensor, {band: href})` manifest pins exact provenance.
 
-1. `configs/roi_tiles.json` — 160 ROI tiles (81 land) + 238 OOD, from the MGRS grid.
-2. For each (land tile, year, warm season): `05b --source stac --all-dates` streams
-   HLS from PC and writes the tiled Zarr. No credentials required (anonymous).
-3. Labels/meteo/assembly run identically on the tiled output (M4 packaging).
-4. The `(tile, date, sensor, {band: href})` manifest pins exact provenance.
+No raw HLS is redistributed. Anyone can regenerate the pixels from public STAC with the code
+and configs above.
 
-No raw HLS is redistributed; anyone reproduces the pixels from public PC STAC with
-the code + configs above.
+## Remaining
 
-## Remaining (execution, no new code)
-
-- Cheap-source pulls 2017–2022 + 2024 (`pull_year`, full ROI, idempotent).
-- Season-bounded stream-tiling over 81 land tiles × 8 yr (`05b --source stac`,
-  resumable via `known_ids`); a thin loop-driver is the only optional scaffolding.
-- Package → assemble → judge the §4.4 compound gate on the full dataset → M4 closes.
+- Y1: switch the CMR collection IDs to `_2.0`.
+- Y3 (optional): a CMR search-API fallback catalog for CMR-STAC outages.
+- X2: if T=3 is chosen, a second 05b pass for the t−30d and t+15d frames.
