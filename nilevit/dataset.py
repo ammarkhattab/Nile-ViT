@@ -58,6 +58,25 @@ def consolidate_index(parquet_paths: Sequence[Path]):
     return gpd.GeoDataFrame(merged, geometry="geometry", crs=frames[0].crs)
 
 
+STORE_REF_FIELDS: tuple[str, ...] = ("label_path", "meteo_path")
+
+
+def require_store_ref(record: dict, field: str) -> str:
+    """Return ``record[field]`` as ``"<store>.zarr::<var>"``; raise if missing or malformed.
+
+    ``str(NaN)`` is ``"nan"``, which a plain ``str`` field accepts, so a sidecar whose
+    meteo step never enriched it used to pass schema validation with no meteo at all.
+    """
+    value = record.get(field)
+    if value is None or (isinstance(value, float) and value != value):
+        raise ValueError(f"{field} is missing")
+    text = str(value)
+    store, sep, var = text.partition("::")
+    if not sep or not store.endswith(".zarr") or not var:
+        raise ValueError(f"{field} {text!r} is not a '<store>.zarr::<var>' reference")
+    return text
+
+
 def validate_tilesamples(gdf) -> list[tuple[str, str]]:
     """Validate each row against ``TileSample``; return ``(sample_id, error)`` pairs."""
     from pydantic import ValidationError
@@ -66,6 +85,7 @@ def validate_tilesamples(gdf) -> list[tuple[str, str]]:
     for record in gdf.to_dict("records"):
         sample_id = str(record.get("sample_id", "?"))
         try:
+            refs = {field: require_store_ref(record, field) for field in STORE_REF_FIELDS}
             date = dt.date.fromisoformat(str(record["date"]))
             TileSample(
                 sample_id=sample_id,
@@ -75,8 +95,8 @@ def validate_tilesamples(gdf) -> list[tuple[str, str]]:
                 date=date,
                 region=str(record["region"]),
                 image_path=derive_image_path(str(record["mgrs_tile"]), date),
-                meteo_path=str(record["meteo_path"]),
-                label_path=str(record["label_path"]),
+                meteo_path=refs["meteo_path"],
+                label_path=refs["label_path"],
                 cloud_pct=float(record["cloud_pct"]),
                 valid_pct=float(record["valid_pct"]),
                 split=str(record["split"]),

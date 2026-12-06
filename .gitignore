@@ -69,6 +69,7 @@ data/interim/
 data/processed/
 data/external/
 data/cache/
+data/hf/
 *.tif
 *.tiff
 *.nc

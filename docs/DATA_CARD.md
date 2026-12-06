@@ -1,18 +1,18 @@
-# Data card: Nile-Compound 2017–2024 (DRAFT v0.1)
+# Data card: Nile-Compound 2017–2024 (v1)
 
-> **Draft for M5.** Fields marked **TBD** depend on decisions still open (format, T=1 vs T=3,
-> licences). Every deviation from the PRD mentioned here is listed in full in
-> `DEVIATIONS_AND_DEFERRED.md`; IDs in brackets (e.g. [B1]) point to that register.
+> Every deviation from the PRD mentioned here is listed in full in the project's
+> `docs/DEVIATIONS_AND_DEFERRED.md`; IDs in brackets (e.g. [B1]) point to that register.
 
 | | |
 |---|---|
 | Name | Nile-Compound 2017–2024 |
-| Planned location | `huggingface.co/datasets/ammarkhattab/nile-compound-2017-2024` |
+| Location | `huggingface.co/datasets/ammarkhattab/nile-compound-2017-2024` |
 | Version | v1 (dataset_v1, M4 commit `ccfc738`) |
 | Maintainer | Ammar Khattab (`ammarkhattab`), Nile University |
 | Task | 4-class compound drought–heat event segmentation (in practice close to patch-level, see [B1]) |
-| Licence | **TBD** (must respect each source's terms) |
-| Citation | **TBD** |
+| Licence | **CC BY 4.0** (see §11 for source attribution) |
+| Code | `github.com/ammarkhattab/Nile-ViT` (Apache-2.0) |
+| Citation | see §12 |
 
 ## 1. Summary
 
@@ -26,13 +26,13 @@ pixel label map produced by a deterministic index rule. No model is involved in 
 | | |
 |---|---|
 | Samples (members) | **21,587** |
-| Imagery | `(C=6, 224, 224)` uint16 scaled HLS reflectance: blue, green, red, nir_narrow, swir1, swir2. **Single date (T=1)** [C3]; T=3 is **TBD** |
+| Imagery | `(C=6, 224, 224)` uint16 scaled HLS reflectance: blue, green, red, nir_narrow, swir1, swir2. **Single date (T=1)** [C3]; a three-date cube (t−30d, t, t+15d) is planned for v2 |
 | Meteo | `(T_m=90, V=7)` float32, **raw**, 90 days ending at the sample date, taken at the patch centre (nearest land cell) [C5] |
 | Labels | `(224, 224)` uint8: 0 none, 1 drought-only, 2 heat-only, 3 compound; 255 nodata |
 | Index fields | `sample_id`, `mgrs_tile`, `date`, `center_lon/lat`, `region`, `cloud_pct`, `valid_pct`, `sensor`, `label_date`, `label_valid_pct`, `meteo_coverage`, `split`, `temporal_split` |
 | Normalisation | `meteo_norm_v1.json`: per-channel z-score fit on **train only** |
 | Class weights | `class_weights_v1.json`: median_freq `[1.2279, 0.8435, 0.806, 1.882]` |
-| Format | **TBD** (currently per tile-year Zarr sidecars + Parquet index) [C4] |
+| Format | Parquet shards (zstd), one row per sample with arrays inline; no loading script [C4] |
 
 **Meteo channels (fixed order):** `era5_t2m` (daily mean), `era5_swvl1` (daily mean),
 `era5_e` (daily sum, negative = evaporative loss), `era5_tp` (daily sum), `chirps_p` (CHIRPS
@@ -77,8 +77,9 @@ max/min of 2 m temperature, not CHIRTS** [A4]; the names were kept for schema co
 | UCSB CHC CHIRPS | v3 daily (meteo channel); **v2 monthly** 1991–2020 (SPEI baseline) | Precipitation | HTTPS [A3] |
 | NASA MODIS (Terra) | MOD13Q1 NDVI, MOD11A2 LST | VHI (VCI + TCI) | `04_download_modis.py`; 2001–2020 min/max climatology from Planetary Computer [A7] |
 
-Raw HLS is **not redistributed**. Pixels can be regenerated from public STAC using the code,
-`configs/roi_tiles.json`, and the provenance manifest `(tile, date, sensor, {band: href})`.
+Only the 224×224 patches are published, not full HLS scenes. Patches can be regenerated from
+public STAC with the code and `configs/roi_tiles.json` (`mgrs_tile`, `date` and `sensor`
+identify the source granule).
 
 ## 5. Labelling (PRD §4.4)
 
@@ -128,13 +129,14 @@ for base rates.
 
 ## 7. Splits (PRD §4.5)
 
-- **Spatial (`split`):** 1°×1° cells assigned 70/15/15 to train/val/test (seed 20260519,
+- **Spatial (`split`, the Hub splits):** 1°×1° cells assigned 70/15/15 to train/val/test (seed 20260519,
   `configs/splits/v1.json`). Samples that `split_for_sample` places in the spacing buffer
   are labelled **buffer** and were **left out** (14,962, 41% of in-ROI samples) so that no test
   sample lies within 25 km of a train sample [D1]. Leak checks pass.
 - **Temporal (`temporal_split`, R5):** 2017–2022 train, 2023 test (Mediterranean MHW year),
   2024 `ood_time` (`configs/splits/v1_temporal.json`) [D2].
-- The two protocols are independent; pick one per experiment.
+- The two protocols are independent; pick one per experiment. On the Hub, `val` is named
+  `validation`; the `split` column keeps the original value.
 
 ## 8. Known limitations and biases
 
@@ -154,7 +156,7 @@ for base rates.
    unreadable after retries (e.g. `T36SWG` 2017, `T36SXF` 2018, `T34SEF` 2019) [Y6].
 7. **Reanalysis temperature.** Heat labels and the `chirts_*` channels use ERA5-Land, which
    tends to run cool; the z-score cancels most of this but may compress the hot tail [A4].
-8. **Single-date imagery** (T=1) unless the T=3 cube is added before release [C3, X2].
+8. **Single-date imagery** (T=1). The PRD's three-date cube is deferred to v2 [C3, X2].
 9. **No out-of-region test set yet** (R6) [X1].
 
 ## 9. Intended use / out of scope
@@ -175,11 +177,55 @@ ERA5-Land. Planetary Computer works anonymously (a key only raises rate limits).
 Climatologies: `06a` (VHI min/max), `06b` (CHIRPS v2 monthly), `06c` (ERA5-Land Tmax DOY +
 PET), `06d` (SPEI water-balance μ/σ).
 
-## 11. TBD before publishing (M5)
+## 11. Licence and attribution
 
-- [ ] Format and shard layout [X3]
-- [ ] T=1 vs T=3 [X2]
-- [ ] Licence and attribution text per source
-- [ ] Whether buffer samples are published (separate split?)
-- [ ] Provenance manifest attached (`tile, date, sensor, band hrefs`)
-- [ ] Citation / BibTeX
+The dataset is released under **CC BY 4.0**. It contains material derived from:
+
+- **NASA HLS v2.0** (HLSS30, HLSL30) and **NASA MODIS** (MOD13Q1, MOD11A2), distributed by the
+  LP DAAC. NASA Earth science data are open with no restrictions on reuse; please cite the
+  products.
+- **Copernicus ERA5-Land** (Muñoz-Sabater et al., 2021): "Contains modified Copernicus Climate
+  Change Service information 2026. Neither the European Commission nor ECMWF is responsible
+  for any use that may be made of the Copernicus information or data it contains." Copernicus
+  products are licensed CC BY 4.0 (since 2 July 2025).
+- **CHIRPS** (Funk et al., 2015), Climate Hazards Center, UC Santa Barbara; public domain.
+
+## 12. Loading
+
+```python
+from datasets import concatenate_datasets, load_dataset
+
+ds = load_dataset("ammarkhattab/nile-compound-2017-2024")   # train / validation / test
+row = ds["train"].with_format("numpy")[0]
+image = row["image"].astype("uint16")   # (6, 224, 224)
+label = row["label"].astype("uint8")    # (224, 224), 255 = nodata
+meteo = row["meteo"]                    # (90, 7) float32, raw; NaN over sea
+
+# Temporal protocol (R5): pool the Hub splits, then filter on the column.
+full = concatenate_datasets([ds[s] for s in ds])
+test_2023 = full.filter(lambda t: t == "test", input_columns="temporal_split")
+```
+
+The numpy and torch formatters return integer arrays as int64; cast back as above to save
+memory. `streaming=True` avoids downloading every shard. `configs/` holds
+`meteo_norm_v1.json` (train-only z-score), `class_weights_v1.json`, the split definitions,
+the ROI tile list and the §4.4 gate result; `manifest.json` lists shards and counts.
+
+### Citation
+
+```bibtex
+@misc{khattab2026nilecompound,
+  title  = {Nile-Compound 2017--2024: a multimodal benchmark for compound drought--heat
+            detection over the Nile Delta and Eastern Mediterranean},
+  author = {Khattab, Ammar},
+  year   = {2026},
+  howpublished = {\url{https://huggingface.co/datasets/ammarkhattab/nile-compound-2017-2024}}
+}
+```
+
+## 13. Not in v1
+
+- Three-date imagery (T=3) [X2]
+- Buffer samples (14,962) as a separate split [D1, X6]
+- NW-Africa spatial OOD region (R6) [X1]
+- Per-band STAC href provenance manifest

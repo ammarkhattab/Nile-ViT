@@ -1,6 +1,6 @@
 {
   "scope": "global over 568 packaged tiles, years ['2017', '2018', '2019', '2020', '2021', '2022', '2023', '2024']",
-  "triggering_year": 2017,
+  "triggering_year": 2022,
   "n_tiles": 568,
   "counts": {
     "0": 227185710,

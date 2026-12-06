@@ -79,6 +79,25 @@ def test_validate_tilesamples_passes_and_catches() -> None:
     assert errors[0][0] == "s1"
 
 
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("meteo_path", float("nan")),
+        ("meteo_path", None),
+        ("label_path", float("nan")),
+        ("meteo_path", "tiles_T36RUU_2023_meteo.zarr"),
+    ],
+)
+def test_validate_tilesamples_rejects_missing_store_refs(field, value) -> None:
+    """Regression: NaN meteo_path stringified to 'nan' and passed schema validation."""
+    bad = _frame([_row("s0", 31.0, 30.7, "train"), _row("s1", 31.0, 30.8, "train")])
+    bad[field] = bad[field].astype(object)
+    bad.at[1, field] = value
+    errors = validate_tilesamples(bad)
+    assert [sid for sid, _ in errors] == ["s1"]
+    assert field in errors[0][1]
+
+
 def test_spatial_leak_free_when_far_apart() -> None:
     # Train near the delta, test ~1.5deg east (~140 km) -> no violation.
     gdf = _frame(
