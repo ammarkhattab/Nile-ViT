@@ -1,0 +1,11 @@
+# M6 baseline: ViT-S/16 from scratch, imagery only.
+model: vit_s16
+model_args: {dropout: 0.1}
+image_norm: dataset
+augment: true
+epochs: 60
+batch_size: 16
+lr: 5.0e-4
+weight_decay: 0.05
+warmup_steps: 500
+patience: 10

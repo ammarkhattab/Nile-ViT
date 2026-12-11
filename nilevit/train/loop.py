@@ -1,0 +1,285 @@
+"""A small, dependency-light training loop shared by the M6 baselines (PRD 6.2, 6.3).
+
+AdamW, linear warmup then cosine decay to ``min_lr``, mixed precision on CUDA, gradient
+accumulation, early stopping on validation macro-F1, best-checkpoint saving, and optional
+Weights & Biases logging (config, git SHA, seed, per-epoch metrics). The same
+``evaluate`` produces every number in the baselines table.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import random
+import subprocess
+import time
+from collections.abc import Callable
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+
+import numpy as np
+import torch
+from torch.utils.data import DataLoader
+
+from nilevit.eval.metrics import SegmentationMetrics, flat_metrics
+from nilevit.train.losses import segmentation_loss
+
+TENSOR_KEYS = ("image", "image_valid", "label", "meteo", "meteo_valid")
+
+
+@dataclass
+class TrainConfig:
+    run_name: str = "baseline"
+    epochs: int = 60
+    batch_size: int = 16
+    grad_accum: int = 1
+    lr: float = 1e-3
+    min_lr: float = 1e-5
+    weight_decay: float = 0.05
+    warmup_steps: int = 500
+    patience: int = 10
+    focal_gamma: float = 0.0
+    class_weights: list[float] | None = None
+    num_workers: int = 2
+    amp: bool = True
+    amp_dtype: str = "auto"  # auto (bf16 where supported, e.g. L4/A100) | bf16 | fp16
+    resume: bool = False  # continue from <out_dir>/<run_name>/last.pt
+    seed: int = 20260519
+    max_steps_per_epoch: int | None = None  # smoke tests / quick looks
+    out_dir: str = "runs"
+    wandb: bool = False
+    wandb_project: str = "nile-vit"
+    wandb_entity: str | None = None
+    extra: dict = field(default_factory=dict)
+
+
+def seed_everything(seed: int) -> None:
+    random.seed(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)
+    torch.cuda.manual_seed_all(seed)
+
+
+def git_sha() -> str | None:
+    try:
+        out = subprocess.run(
+            ["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True, check=True
+        )
+        return out.stdout.strip()
+    except (OSError, subprocess.CalledProcessError):
+        return None
+
+
+def lr_factor(step: int, total: int, warmup: int, min_ratio: float) -> float:
+    """Linear warmup to 1, then cosine to ``min_ratio`` at ``total`` steps."""
+    if warmup > 0 and step < warmup:
+        return (step + 1) / warmup
+    progress = min(1.0, (step - warmup) / max(1, total - warmup))
+    return min_ratio + (1 - min_ratio) * 0.5 * (1 + math.cos(math.pi * progress))
+
+
+def autocast_dtype(cfg: TrainConfig, device: torch.device) -> torch.dtype:
+    if device.type != "cuda" or cfg.amp_dtype == "fp16":
+        return torch.float16
+    if cfg.amp_dtype == "bf16" or torch.cuda.is_bf16_supported():
+        return torch.bfloat16
+    return torch.float16
+
+
+def collate(items: list[dict]) -> dict:
+    batch = {k: torch.as_tensor(np.stack([it[k] for it in items])) for k in TENSOR_KEYS}
+    batch["sample_id"] = [it["sample_id"] for it in items]
+    batch["year"] = torch.as_tensor([it["year"] for it in items])
+    return batch
+
+
+def to_device(batch: dict, device: torch.device) -> dict:
+    return {
+        k: (v.to(device, non_blocking=True) if torch.is_tensor(v) else v) for k, v in batch.items()
+    }
+
+
+def make_loader(dataset, cfg: TrainConfig, *, shuffle: bool) -> DataLoader:
+    generator = torch.Generator().manual_seed(cfg.seed)
+    return DataLoader(
+        dataset,
+        batch_size=cfg.batch_size,
+        shuffle=shuffle,
+        num_workers=cfg.num_workers,
+        collate_fn=collate,
+        generator=generator,
+        pin_memory=torch.cuda.is_available(),
+        persistent_workers=cfg.num_workers > 0,
+        drop_last=shuffle,
+    )
+
+
+@torch.no_grad()
+def evaluate(model, dataset, cfg: TrainConfig, device: torch.device, max_steps=None) -> dict:
+    model.eval()
+    metrics = SegmentationMetrics()
+    use_amp = cfg.amp and device.type == "cuda"
+    dtype = autocast_dtype(cfg, device)
+    for step, batch in enumerate(make_loader(dataset, cfg, shuffle=False)):
+        if max_steps is not None and step >= max_steps:
+            break
+        batch = to_device(batch, device)
+        with torch.autocast(device.type, dtype=dtype, enabled=use_amp):
+            logits = model(batch)
+        metrics.update(logits.float(), batch["label"])
+    return metrics.compute()
+
+
+def fit(
+    model: torch.nn.Module,
+    train_ds,
+    val_ds,
+    cfg: TrainConfig,
+    *,
+    device: torch.device | None = None,
+    log: Callable[[str], None] = print,
+) -> dict:
+    """Train with early stopping on val macro-F1; returns a summary dict.
+
+    The best checkpoint is ``<out_dir>/<run_name>/best.pt``; the summary and per-epoch
+    history go to ``summary.json`` next to it.
+    """
+    seed_everything(cfg.seed)
+    device = device or torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    model.to(device)
+    run_dir = Path(cfg.out_dir) / cfg.run_name
+    run_dir.mkdir(parents=True, exist_ok=True)
+
+    params = [p for p in model.parameters() if p.requires_grad]
+    optimizer = torch.optim.AdamW(params, lr=cfg.lr, weight_decay=cfg.weight_decay)
+    steps_per_epoch = len(train_ds) // cfg.batch_size
+    if cfg.max_steps_per_epoch:
+        steps_per_epoch = min(steps_per_epoch, cfg.max_steps_per_epoch)
+    total_updates = max(1, cfg.epochs * steps_per_epoch // cfg.grad_accum)
+    scheduler = torch.optim.lr_scheduler.LambdaLR(
+        optimizer,
+        lambda s: lr_factor(s, total_updates, cfg.warmup_steps, cfg.min_lr / cfg.lr),
+    )
+    use_amp = cfg.amp and device.type == "cuda"
+    dtype = autocast_dtype(cfg, device)
+    scaler = torch.amp.GradScaler("cuda", enabled=use_amp and dtype == torch.float16)
+    weight = (
+        torch.tensor(cfg.class_weights, dtype=torch.float32, device=device)
+        if cfg.class_weights
+        else None
+    )
+
+    wb = _wandb_init(cfg, model) if cfg.wandb else None
+    best, best_epoch, history, start = -1.0, -1, [], 0
+    last_path = run_dir / "last.pt"
+    if cfg.resume and last_path.exists():
+        state = torch.load(last_path, map_location=device, weights_only=False)
+        model.load_state_dict(state["model"], strict=False)
+        optimizer.load_state_dict(state["optimizer"])
+        scheduler.load_state_dict(state["scheduler"])
+        scaler.load_state_dict(state["scaler"])
+        best, best_epoch, history = state["best"], state["best_epoch"], state["history"]
+        start = state["epoch"] + 1
+        log(f"resumed {cfg.run_name} after epoch {state['epoch']} (best {best:.4f})")
+    for epoch in range(start, cfg.epochs):
+        if hasattr(train_ds, "set_epoch"):
+            train_ds.set_epoch(epoch)
+        model.train()
+        t0, running, seen = time.time(), 0.0, 0
+        optimizer.zero_grad(set_to_none=True)
+        for step, batch in enumerate(make_loader(train_ds, cfg, shuffle=True)):
+            if step >= steps_per_epoch:
+                break
+            batch = to_device(batch, device)
+            with torch.autocast(device.type, dtype=dtype, enabled=use_amp):
+                logits = model(batch)
+            loss = segmentation_loss(logits, batch["label"], weight=weight, gamma=cfg.focal_gamma)
+            scaler.scale(loss / cfg.grad_accum).backward()
+            if (step + 1) % cfg.grad_accum == 0:
+                scaler.step(optimizer)
+                scaler.update()
+                optimizer.zero_grad(set_to_none=True)
+                scheduler.step()
+            running += float(loss) * len(batch["sample_id"])
+            seen += len(batch["sample_id"])
+
+        val = evaluate(model, val_ds, cfg, device, max_steps=cfg.max_steps_per_epoch)
+        row = {
+            "epoch": epoch,
+            "train_loss": running / max(1, seen),
+            "lr": optimizer.param_groups[0]["lr"],
+            "seconds": round(time.time() - t0, 1),
+            **flat_metrics(val, prefix="val/"),
+        }
+        history.append(row)
+        log(
+            f"epoch {epoch:3d}  loss {row['train_loss']:.4f}  val macro-F1 "
+            f"{val['macro_f1']:.4f}  compound F1 {val['f1'][3]:.4f}  ({row['seconds']}s)"
+        )
+        if wb is not None:
+            wb.log(row, step=epoch)
+        trainable = {k: v for k, v in model.state_dict().items() if not k.startswith("backbone.")}
+        stop = False
+        if val["macro_f1"] > best:
+            best, best_epoch = val["macro_f1"], epoch
+            torch.save(
+                {"model": trainable, "epoch": epoch, "config": asdict(cfg)}, run_dir / "best.pt"
+            )
+        elif epoch - best_epoch >= cfg.patience:
+            stop = True
+        # Everything needed to continue after a dropped session (``resume=True``).
+        torch.save(
+            {
+                "model": trainable,
+                "optimizer": optimizer.state_dict(),
+                "scheduler": scheduler.state_dict(),
+                "scaler": scaler.state_dict(),
+                "epoch": epoch if not stop else cfg.epochs - 1,
+                "best": best,
+                "best_epoch": best_epoch,
+                "history": history,
+            },
+            last_path.with_suffix(".pt.part"),
+        )
+        last_path.with_suffix(".pt.part").replace(last_path)
+        if stop:
+            log(f"early stop: no val macro-F1 gain for {cfg.patience} epochs")
+            break
+
+    summary = {
+        "run_name": cfg.run_name,
+        "best_val_macro_f1": best,
+        "best_epoch": best_epoch,
+        "epochs_run": len(history),
+        "git_sha": git_sha(),
+        "config": asdict(cfg),
+        "history": history,
+    }
+    (run_dir / "summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
+    if wb is not None:
+        wb.summary.update({"best_val_macro_f1": best, "best_epoch": best_epoch})
+    summary["wandb_run"] = wb
+    return summary
+
+
+def load_best(model: torch.nn.Module, run_dir: str | Path) -> torch.nn.Module:
+    """Restore the trainable weights saved by ``fit`` (frozen backbones are not stored)."""
+    state = torch.load(Path(run_dir) / "best.pt", map_location="cpu", weights_only=False)
+    missing, unexpected = model.load_state_dict(state["model"], strict=False)
+    bad = [k for k in missing if not k.startswith("backbone.")]
+    if bad or unexpected:
+        raise RuntimeError(f"checkpoint mismatch: missing {bad[:3]}, unexpected {unexpected[:3]}")
+    return model
+
+
+def _wandb_init(cfg: TrainConfig, model: torch.nn.Module):
+    import wandb
+
+    trainable = sum(p.numel() for p in model.parameters() if p.requires_grad)
+    return wandb.init(
+        project=cfg.wandb_project,
+        entity=cfg.wandb_entity,
+        name=cfg.run_name,
+        config={**asdict(cfg), "git_sha": git_sha(), "trainable_params": trainable},
+        reinit=True,
+    )

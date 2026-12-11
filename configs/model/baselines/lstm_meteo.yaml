@@ -1,0 +1,11 @@
+# M6 baseline: 2-layer LSTM on the 90-day meteo series, meteo only.
+model: lstm_meteo
+model_args: {hidden: 128, layers: 2, dropout: 0.2}
+image_norm: prithvi        # unused by the model
+augment: false
+epochs: 60
+batch_size: 64
+lr: 1.0e-3
+weight_decay: 0.01
+warmup_steps: 200
+patience: 10

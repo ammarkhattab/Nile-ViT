@@ -1,0 +1,11 @@
+# M6 baseline: ResNet-50, imagery only, from scratch.
+model: resnet50
+model_args: {dropout: 0.1}
+image_norm: dataset        # train-split band stats (configs/image_norm_v1.json)
+augment: true
+epochs: 60
+batch_size: 16
+lr: 1.0e-3
+weight_decay: 0.05
+warmup_steps: 500
+patience: 10

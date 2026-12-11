@@ -1,0 +1,11 @@
+# M6 baseline: frozen Prithvi-EO-2.0-300M (T=1) + linear probe, imagery only.
+model: prithvi_probe
+model_args: {pretrained: true}
+image_norm: prithvi        # the backbone's pretraining statistics
+augment: true
+epochs: 30
+batch_size: 16
+lr: 1.0e-3
+weight_decay: 0.0
+warmup_steps: 200
+patience: 6
