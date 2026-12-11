@@ -197,7 +197,7 @@ from datasets import concatenate_datasets, load_dataset
 
 ds = load_dataset("ammarkhattab/nile-compound-2017-2024")   # train / validation / test
 row = ds["train"].with_format("numpy")[0]
-image = row["image"].astype("uint16")   # (6, 224, 224)
+image = row["image"].astype("uint16").view("int16")   # (6, 224, 224), see below
 label = row["label"].astype("uint8")    # (224, 224), 255 = nodata
 meteo = row["meteo"]                    # (90, 7) float32, raw; NaN over sea
 
@@ -206,8 +206,12 @@ full = concatenate_datasets([ds[s] for s in ds])
 test_2023 = full.filter(lambda t: t == "test", input_columns="temporal_split")
 ```
 
-The numpy and torch formatters return integer arrays as int64; cast back as above to save
-memory. `streaming=True` avoids downloading every shard. `configs/` holds
+**Imagery is HLS int16 stored in a uint16 array.** HLS scaled reflectance (x10,000) uses the
+fill value -9999 and can be slightly negative; in the uint16 array those values appear
+wrapped (-9999 reads as 55537, about 0.7% of pixels). Reinterpret the bits as int16, as
+above, and mask pixels equal to -9999 in any band. The project loader
+(`nilevit.data.nile_compound`) does this for you. The numpy and torch formatters return
+integer arrays as int64; cast back as above to save memory. `streaming=True` avoids downloading every shard. `configs/` holds
 `meteo_norm_v1.json` (train-only z-score), `class_weights_v1.json`, the split definitions,
 the ROI tile list and the §4.4 gate result; `manifest.json` lists shards and counts.
 

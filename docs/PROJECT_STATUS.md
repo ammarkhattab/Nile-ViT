@@ -4,7 +4,7 @@ Snapshot of every milestone (PRD §13): what is **done / open / not started**, a
 open item depends on. The PRD rule still holds: every milestone has one **binary**
 acceptance, and there is **no concurrent forward motion** past an unmet gate.
 
-**As of 2026-12-05.** M4 is **closed** (`ccfc738`, pushed). Next up: **M5**.
+**As of 2026-12-10.** M5 is **closed** (`4aaf98d`, gate passed 2026-12-07). Next up: **M6**.
 Deviations and deferred items are listed in full in **`DEVIATIONS_AND_DEFERRED.md`**; this
 file only summarises them.
 
@@ -17,8 +17,8 @@ file only summarises them.
 | M2 | ROI data pulled | 4 sources present for 2023 | ✅ done | — |
 | M3 | 2023 labels | class-3 prevalence in [0.5%, 8%] + Aug sanity check | ✅ done (`96e2dd5`) | — |
 | M4 | **Full dataset built** | 8 yr × full ROI tiled, labels, splits, leak-check passes | ✅ **done (`ccfc738`)** | — |
-| M5 | HF dataset published | `load_dataset(...)` works | ⏭ **next** | X2 (T=1 vs T=3) + X3 (format) decisions |
-| M6 | Baselines table | 5 baselines + W&B + README | ⛔ not started | M5; loader / DataModule |
+| M5 | **HF dataset published** | `load_dataset(...)` works | ✅ **done (`4aaf98d`)** | — |
+| M6 | Baselines table | 5 baselines + W&B + README | ⏭ **next** | loader / DataModule; shared metrics |
 | M7 | Nile-ViT v0 | macro-F1 ≥ 0.55 (any fusion) | ⛔ not started | M6; fusion module; X2 |
 | M8 | Ablations | 4 fusion × 2 backbones × 3 seeds + CIs | ⛔ not started | M7 |
 | M9 | OOD + temporal | R5 + R6 thresholds OR documented | ⛔ not started | M7/M8; **R6 data does not exist (X1)**; Q5 open |
@@ -91,19 +91,20 @@ gate on natural labels (B8) · D7 sampling (C1) · **T=1, not T=3 (C3)** · side
 Parquet, no WebDataset (C4) · meteo point series (C5) · 41% buffer exclusion (D1) ·
 **no `ood` split / NW-Africa region (D3)**.
 
-## Open decisions before or at M5 (must be settled first)
+## M5 closure evidence
 
-1. **X2: T=1 vs T=3 imagery.** Either record T=1 as the dataset and set
-   `backbone_num_frames: 1`, or add the t−30d / t+15d frames before publishing. This freezes
-   the published schema.
-2. **X3: HF format.** Parquet shards (HF-native, simplest `load_dataset`) vs WebDataset
-   (PRD §4.3) vs the Zarr store plus a loading script. Rough raw size for T=1:
-   images ~13 GB (21,587 × 6×224×224 uint16), labels ~1.1 GB, meteo ~54 MB, before
-   compression.
-3. **Publish buffer samples?** They carry valid labels but break §4.5 spacing. Default:
-   leave them out, or publish them only as a separate, clearly marked split.
-4. **Licences and attribution** for HLS, ERA5-Land (Copernicus), CHIRPS and MODIS: check
-   each before publishing and record them in the data card.
+- `ammarkhattab/nile-compound-2017-2024` on the Hub, **private**: 45 Parquet shards (zstd),
+  10.59 GB; train 14,068 (29 shards) / validation 3,077 (7) / test 4,442 (9).
+- `08_publish_hf_dataset.py verify`: every shard complete, random samples byte-equal to the
+  Zarr stores, local `load_dataset` OK. `check`: **M5 gate PASS** from the Hub for all splits.
+- Decisions taken: **T=1** (T=3 deferred to v2, X2) · **Parquet shards, no loading script**
+  (`datasets` >= 4 dropped scripts; X3 resolved) · **buffer samples not published** ·
+  **CC BY 4.0** (Copernicus CC BY since 2025-07-02; NASA HLS/MODIS open; CHIRPS public domain).
+- Found and fixed while publishing: 449 members in eight 2022 tile-years had `meteo_path`
+  NaN (their labelled parquet was rewritten after meteo ran). `str(NaN)` passed the M4 schema
+  check; `validate_tilesamples` now rejects missing store refs. Re-packaged and re-assembled;
+  counts and global stats unchanged.
+- Hub split `val` is named `validation`; the `split` column keeps `val`.
 
 ## Kill-criteria reminders (PRD §13.1)
 
@@ -115,10 +116,10 @@ Parquet, no WebDataset (C4) · meteo point series (C5) · 41% buffer exclusion (
 
 ## Immediate next actions (in order)
 
-1. Settle decisions 1–4 above (owner: Ammar).
-2. Finish `docs/DATA_CARD.md` (draft exists) with the format and licences chosen.
-3. Build `scripts/data/08_publish_hf_dataset.py` → `ammarkhattab/nile-compound-2017-2024`;
-   acceptance is `datasets.load_dataset(...)` working from a clean environment.
-4. P2 cleanups that touch reproducibility (Y1 CMR IDs, Y2 CHIRPS integrity, Y7 LST versions,
-   Y10 climatology checks) before the recipe is published.
-5. Then M6 (baselines + DataModule).
+1. M6 data layer: torch `Dataset` / DataModule over the published Parquet (local folder or
+   Hub), normalisation, augmentations, both split protocols.
+2. Shared metrics (`nilevit/eval/metrics.py`, PRD §7.1) and a small training loop with W&B.
+3. The 5 baselines (ResNet-50, ViT-S/16 from scratch, Prithvi linear probe, LSTM meteo-only,
+   Random Forest), trained and logged; table in README.
+4. P2 cleanups that touch reproducibility (Y1, Y2, Y7, Y10) before the recipe goes public.
+5. Visibility of the HF dataset (private for now).
