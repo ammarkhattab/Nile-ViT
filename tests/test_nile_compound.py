@@ -182,6 +182,17 @@ def test_items_and_batches(release: Path) -> None:
     assert first["image"][1, 5, 5] == pytest.approx(expected)
 
 
+def test_meteo_only_skips_imagery(release: Path) -> None:
+    full = nc.NileCompound(release, "train")
+    lean = nc.NileCompound(release, "train", with_image=False)
+    assert "image" not in lean.data.column_names
+    a, b = full[0], lean[0]
+    assert b["image"].size == 0 and b["image_valid"].size == 0
+    assert np.array_equal(a["label"], b["label"]) and np.array_equal(a["meteo"], b["meteo"])
+    with pytest.raises(ValueError, match="needs the image"):
+        nc.NileCompound(release, "train", with_image=False, train_augment=True)
+
+
 def test_augmentation_changes_with_epoch(release: Path) -> None:
     ds = nc.NileCompound(release, "train", train_augment=True)
     i = next(j for j in range(len(ds)) if ds[j]["sample_id"].endswith("r00c01"))

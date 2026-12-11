@@ -106,6 +106,7 @@ def main(
         "image_norm": image_norm,
         "meteo_norm": m_norm,
         "cache_dir": cache_dir,
+        "with_image": bool(spec.get("use_image", True)),
     }
     train_ds = nc.NileCompound(
         source, "train", train_augment=bool(spec.get("augment", False)), seed=seed, **common

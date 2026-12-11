@@ -281,5 +281,5 @@ def _wandb_init(cfg: TrainConfig, model: torch.nn.Module):
         entity=cfg.wandb_entity,
         name=cfg.run_name,
         config={**asdict(cfg), "git_sha": git_sha(), "trainable_params": trainable},
-        reinit=True,
+        reinit="finish_previous",
     )

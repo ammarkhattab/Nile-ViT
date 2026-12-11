@@ -2,6 +2,7 @@
 model: lstm_meteo
 model_args: {hidden: 128, layers: 2, dropout: 0.2}
 image_norm: prithvi        # unused by the model
+use_image: false           # never read the 600 KB image column (meteo-only model)
 augment: false
 epochs: 60
 batch_size: 64

@@ -185,14 +185,21 @@ class NileCompound:
         train_augment: bool = False,
         seed: int = 20260519,
         cache_dir: str | None = None,
+        with_image: bool = True,
     ) -> None:
         import datasets
+
+        if train_augment and not with_image:
+            raise ValueError("train_augment needs the image; set with_image=True")
 
         hub = datasets.load_dataset(str(source), cache_dir=cache_dir)
         hub = datasets.concatenate_datasets([hub[s] for s in hub])
         index = hub.select_columns(["split", "temporal_split"]).with_format("arrow")[:]
         self.indices = select_indices(index, protocol, split)
+        if not with_image:  # meteo-only models: never read or decode the imagery
+            hub = hub.select_columns([c for c in hub.column_names if c != "image"])
         self.data = hub.with_format("arrow")
+        self.with_image = with_image
         self.protocol, self.split = protocol, split
         self.image_norm = image_norm
         self.meteo_norm = meteo_norm
@@ -219,6 +226,7 @@ class NileCompound:
             image_norm=self.image_norm,
             meteo_norm=self.meteo_norm,
             augment_seed=(self.seed, self.epoch) if self.train_augment else None,
+            with_image=self.with_image,
         )
 
 
@@ -229,9 +237,18 @@ def decode_rows(
     image_norm: Norm,
     meteo_norm: Norm | None,
     augment_seed: tuple[int, int] | None = None,
+    with_image: bool = True,
 ) -> list[dict]:
-    """Arrow rows -> model-ready item dicts (see ``NileCompound``)."""
-    reflectance, valid = decode_image(_column(table, "image", IMAGE_SHAPE, "uint16"))
+    """Arrow rows -> model-ready item dicts (see ``NileCompound``).
+
+    With ``with_image=False`` the items carry empty ``image`` / ``image_valid`` arrays.
+    """
+    n = table.num_rows
+    if with_image:
+        reflectance, valid = decode_image(_column(table, "image", IMAGE_SHAPE, "uint16"))
+    else:
+        reflectance = np.zeros((n, 0), dtype=np.float32)
+        valid = np.zeros((n, 0), dtype=bool)
     labels = _column(table, "label", LABEL_SHAPE, "uint8").astype(np.int64)
     meteo_raw = _column(table, "meteo", METEO_SHAPE, "float32")
     ids = table.column("sample_id").to_pylist()
@@ -250,7 +267,7 @@ def decode_rows(
             met = np.where(met_valid, meteo_raw[j], 0.0).astype(np.float32)
         items.append(
             {
-                "image": normalise_image(img, val, image_norm),
+                "image": normalise_image(img, val, image_norm) if with_image else img,
                 "image_valid": val,
                 "label": lab,
                 "meteo": met,
