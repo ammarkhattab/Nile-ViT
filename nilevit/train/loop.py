@@ -99,7 +99,14 @@ def to_device(batch: dict, device: torch.device) -> dict:
     }
 
 
+LOADER_TIMEOUT_S = 600  # a stuck worker raises instead of hanging the run forever
+
+
 def make_loader(dataset, cfg: TrainConfig, *, shuffle: bool) -> DataLoader:
+    """A fresh loader per pass. Workers are not persistent: a new loader every epoch with
+    persistent workers left the old pools alive (16 extra processes per epoch), and
+    forking again next to them hung a Colab run after epoch 0. Fresh workers also pick
+    up ``set_epoch``, which persistent ones would not see."""
     generator = torch.Generator().manual_seed(cfg.seed)
     return DataLoader(
         dataset,
@@ -109,7 +116,8 @@ def make_loader(dataset, cfg: TrainConfig, *, shuffle: bool) -> DataLoader:
         collate_fn=collate,
         generator=generator,
         pin_memory=torch.cuda.is_available(),
-        persistent_workers=cfg.num_workers > 0,
+        persistent_workers=False,
+        timeout=LOADER_TIMEOUT_S if cfg.num_workers > 0 else 0,
         drop_last=shuffle,
     )
 
@@ -185,11 +193,17 @@ def fit(
         if hasattr(train_ds, "set_epoch"):
             train_ds.set_epoch(epoch)
         model.train()
-        t0, running, seen = time.time(), 0.0, 0
+        t0, running, seen, data_wait = time.time(), 0.0, 0, 0.0
         optimizer.zero_grad(set_to_none=True)
-        for step, batch in enumerate(make_loader(train_ds, cfg, shuffle=True)):
-            if step >= steps_per_epoch:
+        loader = make_loader(train_ds, cfg, shuffle=True)
+        batches = iter(loader)
+        for step in range(steps_per_epoch):
+            tw = time.time()
+            try:
+                batch = next(batches)
+            except StopIteration:
                 break
+            data_wait += time.time() - tw
             batch = to_device(batch, device)
             with torch.autocast(device.type, dtype=dtype, enabled=use_amp):
                 logits = model(batch)
@@ -200,8 +214,10 @@ def fit(
                 scaler.update()
                 optimizer.zero_grad(set_to_none=True)
                 scheduler.step()
-            running += float(loss) * len(batch["sample_id"])
+            running += float(loss.detach()) * len(batch["sample_id"])
             seen += len(batch["sample_id"])
+        del batches, loader  # shut this epoch's workers down before the next fork
+        train_seconds = time.time() - t0
 
         val = evaluate(model, val_ds, cfg, device, max_steps=cfg.max_steps_per_epoch)
         row = {
@@ -209,12 +225,15 @@ def fit(
             "train_loss": running / max(1, seen),
             "lr": optimizer.param_groups[0]["lr"],
             "seconds": round(time.time() - t0, 1),
+            "train_seconds": round(train_seconds, 1),
+            "data_wait_seconds": round(data_wait, 1),
             **flat_metrics(val, prefix="val/"),
         }
         history.append(row)
         log(
             f"epoch {epoch:3d}  loss {row['train_loss']:.4f}  val macro-F1 "
-            f"{val['macro_f1']:.4f}  compound F1 {val['f1'][3]:.4f}  ({row['seconds']}s)"
+            f"{val['macro_f1']:.4f}  compound F1 {val['f1'][3]:.4f}  ({row['seconds']}s; "
+            f"train {row['train_seconds']}s, waiting on data {row['data_wait_seconds']}s)"
         )
         if wb is not None:
             wb.log(row, step=epoch)
