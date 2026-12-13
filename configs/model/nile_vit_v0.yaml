@@ -1,0 +1,28 @@
+# M7: Nile-ViT v0, the fused model (PRD 5.1-5.3). Gate: spatial test macro-F1 > 0.556
+# and compound F1 > 0.504 (the LSTM baseline). Override fusion / LoRA rank from the CLI.
+model: nile_vit
+model_args:
+  pretrained: true
+  lora_r: 16              # PRD 5.2 (qkv, mlp.fc1, mlp.fc2); 0 = frozen backbone
+  lora_alpha: 16
+  lora_dropout: 0.05
+  fusion: cross_attn      # cross_attn | late_concat | film
+  dim: 512
+  meteo_dim: 256
+  meteo_layers: 4
+  meteo_heads: 4
+  meteo_ffn: 512
+  dropout: 0.1
+  meteo_skip: true        # meteo-only patch logits added to every pixel (see fusion.py)
+  aux_weight: 0.1         # PRD 5.3 lambda_aux
+  dice_weight: 0.3        # PRD 5.3 lambda_dice
+image_norm: prithvi       # the backbone's pretraining statistics
+use_image: true
+augment: true
+focal_gamma: 2.0          # PRD 5.3
+epochs: 30
+batch_size: 16
+lr: 5.0e-4                # PRD says 1e-3; halved for the 4-layer meteo Transformer
+weight_decay: 0.05
+warmup_steps: 500
+patience: 6

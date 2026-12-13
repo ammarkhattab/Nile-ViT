@@ -19,7 +19,7 @@ file only summarises them.
 | M4 | **Full dataset built** | 8 yr × full ROI tiled, labels, splits, leak-check passes | ✅ **done (`ccfc738`)** | — |
 | M5 | **HF dataset published** | `load_dataset(...)` works | ✅ **done (`4aaf98d`)** | — |
 | M6 | **Baselines table** | 5 baselines + W&B + README | ✅ **done** (best: LSTM 0.556 macro-F1) | — |
-| M7 | Nile-ViT v0 | **beats the best M6 baseline** on the spatial test: macro-F1 > 0.556 **and** compound F1 > 0.504 (LSTM). Was ≥ 0.55; raised 2026-12-13 (Ammar) | ⏭ **next** | fusion module; X2 |
+| M7 | Nile-ViT v0 | **beats the best M6 baseline** on the spatial test: macro-F1 > 0.556 **and** compound F1 > 0.504 (LSTM). Was ≥ 0.55; raised 2026-12-13 (Ammar) | 🔄 **in progress**: model + tests written (`nilevit/models/fusion.py`, `notebooks/04_nile_vit.ipynb`); awaiting the Colab run | Colab run |
 | M8 | Ablations | 4 fusion × 2 backbones × 3 seeds + CIs | ⛔ not started | M7 |
 | M9 | OOD + temporal | R5 + R6 thresholds OR documented | ⛔ not started | M7/M8; **R6 data does not exist (X1)**; Q5 open |
 | M10 | Lead time | R7 threshold OR pivot narrative | ⛔ not started | M9; curated events (Q6); label lag (B4) |

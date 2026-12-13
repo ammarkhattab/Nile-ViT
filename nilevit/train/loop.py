@@ -207,7 +207,12 @@ def fit(
             batch = to_device(batch, device)
             with torch.autocast(device.type, dtype=dtype, enabled=use_amp):
                 logits = model(batch)
-            loss = segmentation_loss(logits, batch["label"], weight=weight, gamma=cfg.focal_gamma)
+            if hasattr(model, "loss"):  # Nile-ViT: focal + Dice + aux meteo head (PRD 5.3)
+                loss = model.loss(logits, batch, weight=weight, gamma=cfg.focal_gamma)
+            else:
+                loss = segmentation_loss(
+                    logits, batch["label"], weight=weight, gamma=cfg.focal_gamma
+                )
             scaler.scale(loss / cfg.grad_accum).backward()
             if (step + 1) % cfg.grad_accum == 0:
                 scaler.step(optimizer)
@@ -237,7 +242,7 @@ def fit(
         )
         if wb is not None:
             wb.log(row, step=epoch)
-        trainable = {k: v for k, v in model.state_dict().items() if not k.startswith("backbone.")}
+        trainable = checkpoint_state(model)
         stop = False
         if val["macro_f1"] > best:
             best, best_epoch = val["macro_f1"], epoch
@@ -281,11 +286,20 @@ def fit(
     return summary
 
 
+def checkpoint_state(model: torch.nn.Module) -> dict:
+    """Everything except the frozen backbone weights: those reload from the pretrained
+    checkpoint. LoRA adapters live inside ``backbone.`` but are kept."""
+    return {
+        k: v for k, v in model.state_dict().items() if not k.startswith("backbone.") or "lora_" in k
+    }
+
+
 def load_best(model: torch.nn.Module, run_dir: str | Path) -> torch.nn.Module:
-    """Restore the trainable weights saved by ``fit`` (frozen backbones are not stored)."""
+    """Restore the weights saved by ``fit`` (frozen backbone weights are not stored; LoRA
+    adapters are)."""
     state = torch.load(Path(run_dir) / "best.pt", map_location="cpu", weights_only=False)
     missing, unexpected = model.load_state_dict(state["model"], strict=False)
-    bad = [k for k in missing if not k.startswith("backbone.")]
+    bad = [k for k in missing if not k.startswith("backbone.") or "lora_" in k]
     if bad or unexpected:
         raise RuntimeError(f"checkpoint mismatch: missing {bad[:3]}, unexpected {unexpected[:3]}")
     return model

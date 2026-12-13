@@ -83,6 +83,17 @@ Columns used below:
 | F2 | Inputs independent of the label | The `chirts_*` meteo channels hold **the same ERA5-Land Tmax** the heat label is computed from (A4) | **Input-label overlap**: meteo-only models (LSTM 0.556, RF) partly read the label's own source. The paper must say so and report imagery-only and fused results beside them | Partly (drop or lag the overlapping channels in an ablation) | ⚠️ must be in the paper |
 | F3 | Image baselines expected to be competitive | Single-date (T=1, C3) imagery models score **near chance** on the spatial test (macro-F1 0.30–0.32, κ < 0.07), Prithvi linear probe included | Not a pipeline bug: ResNet-50 memorises a 96-patch subset. The labels are 5.5 km climate anomalies that one HLS snapshot barely shows. Bears on X2 (T=3) and on what M7 must beat | n/a | ✅ |
 
+
+### G. Fused model v0 (PRD 5, M7)
+
+| ID | PRD | What we did | Why / consequence | Reversible | Disclosed |
+|---|---|---|---|---|---|
+| G1 | 5.1 step 6 output = head(fused tokens) | **Meteo logit skip**: the meteo-only aux head's patch logits are added to every pixel of the fused output (`meteo_skip: true`) | F3: single-date imagery is near chance, so the model starts from the meteo prediction and the image path learns a spatial correction. Ablate with `meteo_skip: false` in M8 | Yes (config) | ⚠️ paper must describe it |
+| G2 | 5.3 aux CE on the meteo branch | Aux target is the **patch-majority label** (the meteo branch has no spatial extent) | Same form as the LSTM baseline, which predicts one class per patch | Yes | ✅ |
+| G3 | 5.1 step 2 meteo input = values + Time2Vec | Values + **validity flags** + Time2Vec (22 inputs) | About 1 in 10 meteo values is missing; the LSTM baseline also gets the flags | Yes | ✅ |
+| G4 | 6.2 LR 1e-3; 5.1 cross-attn block | LR **5e-4**; the fusion block has a 1x-width feed-forward after the cross-attention | Stability of the 4-layer meteo Transformer; keeps trainable params at 11.5 M inside the 5.4 budget [9 M, 12 M] | Yes | ✅ |
+| G5 | 6.1 two-stage training with cached embeddings | **End-to-end** LoRA training on Colab (no embedding cache) | Colab L4/A100 fits Prithvi-300M + LoRA directly; caching would freeze LoRA and drop augmentation | Yes | ✅ |
+| G6 | 5.1 fusion options include `early_concat` | Not implemented in v0 (raises) | Needs the backbone retrained; left to M8 if wanted | Yes | ✅ |
 ---
 
 ## Part 2: Not implemented, deferred, or left for later

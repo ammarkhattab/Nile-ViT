@@ -1,0 +1,326 @@
+"""Nile-ViT v0: the fused imagery + meteo model (PRD 5.1-5.3; milestone M7).
+
+Shape walk-through for one batch (PRD 5.1 numbering)::
+
+    image (B, 6, 224, 224) --(1) Prithvi-EO-2.0-300M, T=1, LoRA r=16 --> (B, 196, 1024)
+    meteo (B, 90, 7) + flags --(2) Time2Vec + Transformer (4 x d256) --> (B, 90, 256)
+    (3) project both to d=512
+    (4) fusion: cross_attn (default) | late_concat | film      --> (B, 196, 512)
+    (5) tokens -> grid (B, 512, 14, 14)
+    (6) light upsampling head, x16                            --> (B, 4, 224, 224)
+
+Two choices go beyond the PRD, both driven by the M6 result (F3: single-date imagery
+alone is near chance, the meteo series carries most of the signal):
+
+- **Meteo logit skip** (``meteo_skip``, on by default). The auxiliary meteo-only head
+  (PRD 5.3) also adds its patch logits to every pixel of the fused output, so the
+  model starts from a meteo-only prediction and the image path learns a spatial
+  correction to it. Without it, a weak image path can drown the meteo signal.
+- **Validity flags** go into the meteo encoder beside the z-scored values (as in the
+  LSTM baseline), since about 1 in 10 meteo values is missing.
+
+``lora_r=0`` gives a fully frozen backbone (the M8 "frozen" arm). The backbone's
+frozen weights are not saved in checkpoints; the LoRA weights are (see
+``nilevit.train.loop.checkpoint_state``).
+"""
+
+from __future__ import annotations
+
+import torch
+from torch import nn
+from torch.nn import functional as F  # noqa: N812
+
+from nilevit.schemas import LABEL_NODATA, NUM_CLASSES
+
+IMAGE_SIZE = 224
+GRID = IMAGE_SIZE // 16
+PRITHVI_BANDS = ["BLUE", "GREEN", "RED", "NIR_NARROW", "SWIR_1", "SWIR_2"]
+FUSIONS = ("cross_attn", "late_concat", "film")
+LORA_TARGETS = ("qkv", "fc1", "fc2")
+
+
+class Time2Vec(nn.Module):
+    """Time2Vec (Kazemi et al. 2019) over the day index: 1 linear + ``k - 1`` sine terms."""
+
+    def __init__(self, k: int = 8) -> None:
+        super().__init__()
+        self.linear = nn.Linear(1, 1)
+        self.periodic = nn.Linear(1, k - 1)
+
+    def forward(self, t: torch.Tensor) -> torch.Tensor:  # t: (T,) -> (T, k)
+        t = t[:, None]
+        return torch.cat([self.linear(t), torch.sin(self.periodic(t))], dim=-1)
+
+
+class MeteoEncoder(nn.Module):
+    """(B, 90, C) values + (B, 90, C) validity flags -> (B, 90, d) tokens and (B, d) pooled.
+
+    Inputs are ``[values, flags, Time2Vec(day)]``, a linear embedding, and a pre-norm
+    Transformer encoder (PRD 5.1 step 2). Pooling is a learned CLS token.
+    """
+
+    def __init__(
+        self,
+        channels: int = 7,
+        *,
+        steps: int = 90,
+        d_model: int = 256,
+        heads: int = 4,
+        layers: int = 4,
+        ffn: int = 512,
+        dropout: float = 0.1,
+        t2v_k: int = 8,
+    ) -> None:
+        super().__init__()
+        self.steps = steps
+        self.t2v = Time2Vec(t2v_k)
+        self.embed = nn.Linear(2 * channels + t2v_k, d_model)
+        self.cls = nn.Parameter(torch.zeros(1, 1, d_model))
+        layer = nn.TransformerEncoderLayer(
+            d_model, heads, ffn, dropout, batch_first=True, norm_first=True, activation="gelu"
+        )
+        self.encoder = nn.TransformerEncoder(layer, layers, enable_nested_tensor=False)
+        self.norm = nn.LayerNorm(d_model)
+        nn.init.trunc_normal_(self.cls, std=0.02)
+
+    def forward(
+        self, meteo: torch.Tensor, valid: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        b, t, _ = meteo.shape
+        day = torch.arange(t, device=meteo.device, dtype=meteo.dtype) / self.steps
+        time = self.t2v(day)[None].expand(b, -1, -1)
+        x = self.embed(torch.cat([meteo, valid.to(meteo.dtype), time], dim=-1))
+        x = torch.cat([self.cls.expand(b, -1, -1), x], dim=1)
+        x = self.norm(self.encoder(x))
+        return x[:, 1:], x[:, 0]
+
+
+class CrossAttnFusion(nn.Module):
+    """h_f = h_v + CrossAttn(q=h_v, kv=h_m), then a width-1x feed-forward block (one layer)."""
+
+    def __init__(self, dim: int = 512, heads: int = 8, dropout: float = 0.1) -> None:
+        super().__init__()
+        self.norm_q = nn.LayerNorm(dim)
+        self.norm_kv = nn.LayerNorm(dim)
+        self.attn = nn.MultiheadAttention(dim, heads, dropout=dropout, batch_first=True)
+        self.norm_ff = nn.LayerNorm(dim)
+        self.ff = nn.Sequential(
+            nn.Linear(dim, dim), nn.GELU(), nn.Dropout(dropout), nn.Linear(dim, dim)
+        )
+
+    def forward(self, hv: torch.Tensor, hm: torch.Tensor, _pooled: torch.Tensor) -> torch.Tensor:
+        kv = self.norm_kv(hm)
+        hv = hv + self.attn(self.norm_q(hv), kv, kv, need_weights=False)[0]
+        return hv + self.ff(self.norm_ff(hv))
+
+
+class LateConcatFusion(nn.Module):
+    """No attention: the pooled meteo vector is concatenated to every image token."""
+
+    def __init__(self, dim: int = 512, dropout: float = 0.1) -> None:
+        super().__init__()
+        self.mix = nn.Sequential(
+            nn.LayerNorm(2 * dim), nn.Linear(2 * dim, dim), nn.GELU(), nn.Dropout(dropout)
+        )
+
+    def forward(self, hv: torch.Tensor, _hm: torch.Tensor, pooled: torch.Tensor) -> torch.Tensor:
+        return self.mix(torch.cat([hv, pooled[:, None].expand_as(hv)], dim=-1))
+
+
+class FiLMFusion(nn.Module):
+    """h_f = gamma(m) * h_v + beta(m), initialised to the identity."""
+
+    def __init__(self, dim: int = 512) -> None:
+        super().__init__()
+        self.to_gb = nn.Linear(dim, 2 * dim)
+        nn.init.zeros_(self.to_gb.weight)
+        nn.init.zeros_(self.to_gb.bias)
+
+    def forward(self, hv: torch.Tensor, _hm: torch.Tensor, pooled: torch.Tensor) -> torch.Tensor:
+        gamma, beta = self.to_gb(pooled).chunk(2, dim=-1)
+        return (1 + gamma[:, None]) * hv + beta[:, None]
+
+
+def _conv_block(cin: int, cout: int) -> nn.Sequential:
+    return nn.Sequential(
+        nn.Conv2d(cin, cout, 3, padding=1, bias=False), nn.BatchNorm2d(cout), nn.ReLU(True)
+    )
+
+
+class UpHead(nn.Module):
+    """PRD 5.1 step 6, "UPerNet-light": three conv blocks with x2, x2, x4 upsampling."""
+
+    def __init__(
+        self, dim: int = 512, num_classes: int = NUM_CLASSES, dropout: float = 0.1
+    ) -> None:
+        super().__init__()
+        self.b1 = _conv_block(dim, 256)
+        self.b2 = _conv_block(256, 128)
+        self.b3 = _conv_block(128, 64)
+        self.out = nn.Sequential(nn.Dropout2d(dropout), nn.Conv2d(64, num_classes, 1))
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:  # (B, dim, 14, 14)
+        x = F.interpolate(self.b1(x), scale_factor=2, mode="bilinear", align_corners=False)
+        x = F.interpolate(self.b2(x), scale_factor=2, mode="bilinear", align_corners=False)
+        x = self.b3(x)  # 56 x 56
+        x = self.out(x)
+        return F.interpolate(x, size=(IMAGE_SIZE, IMAGE_SIZE), mode="bilinear", align_corners=False)
+
+
+def add_lora(backbone: nn.Module, r: int, alpha: int, dropout: float) -> int:
+    """Inject LoRA adapters in place (PRD 5.2 targets: qkv, mlp.fc1, mlp.fc2).
+
+    Freezes the backbone, then unfreezes only the adapter weights. Returns the number of
+    adapted linear layers.
+    """
+    from peft import LoraConfig, inject_adapter_in_model
+
+    backbone.requires_grad_(False)
+    config = LoraConfig(
+        r=r, lora_alpha=alpha, lora_dropout=dropout, target_modules=list(LORA_TARGETS)
+    )
+    inject_adapter_in_model(config, backbone)
+    n = 0
+    for name, p in backbone.named_parameters():
+        if "lora_" in name:
+            p.requires_grad_(True)
+            n += name.endswith("lora_A.default.weight")
+    if n == 0:
+        raise RuntimeError(f"LoRA found none of {LORA_TARGETS} in the backbone")
+    return n
+
+
+class NileViT(nn.Module):
+    """Prithvi-EO-2.0 (LoRA) + meteo Transformer + fusion + light head.
+
+    ``forward`` returns pixel logits ``(B, 4, 224, 224)`` like every M6 baseline, and keeps
+    the meteo-only patch logits in ``self.aux_logits`` for :meth:`loss`.
+    """
+
+    modality = "fused"
+
+    def __init__(
+        self,
+        num_classes: int = NUM_CLASSES,
+        *,
+        backbone: str = "terratorch_prithvi_eo_v2_300",
+        pretrained: bool = True,
+        lora_r: int = 16,
+        lora_alpha: int = 16,
+        lora_dropout: float = 0.05,
+        fusion: str = "cross_attn",
+        dim: int = 512,
+        meteo_dim: int = 256,
+        meteo_layers: int = 4,
+        meteo_heads: int = 4,
+        meteo_ffn: int = 512,
+        dropout: float = 0.1,
+        meteo_skip: bool = True,
+        aux_weight: float = 0.1,
+        dice_weight: float = 0.3,
+    ) -> None:
+        super().__init__()
+        if fusion not in FUSIONS:
+            raise ValueError(f"fusion {fusion!r}: choose from {FUSIONS} (early_concat: M8)")
+        from terratorch.registry import BACKBONE_REGISTRY
+
+        self.backbone = BACKBONE_REGISTRY.build(
+            backbone, pretrained=pretrained, bands=PRITHVI_BANDS, num_frames=1
+        )
+        self.lora_r = lora_r
+        if lora_r > 0:
+            add_lora(self.backbone, lora_r, lora_alpha, lora_dropout)
+        else:
+            self.backbone.requires_grad_(False)
+        vis_dim = getattr(self.backbone, "embed_dim", None) or (1024 if "300" in backbone else 0)
+
+        self.meteo = MeteoEncoder(
+            d_model=meteo_dim, heads=meteo_heads, layers=meteo_layers, ffn=meteo_ffn,
+            dropout=dropout,
+        )  # fmt: skip
+        self.proj_v = nn.Sequential(nn.LayerNorm(vis_dim), nn.Linear(vis_dim, dim))
+        self.proj_m = nn.Linear(meteo_dim, dim)
+        self.pos = nn.Parameter(torch.zeros(1, GRID * GRID, dim))
+        nn.init.trunc_normal_(self.pos, std=0.02)
+        self.fusion_kind = fusion
+        self.fusion = {
+            "cross_attn": lambda: CrossAttnFusion(dim, dropout=dropout),
+            "late_concat": lambda: LateConcatFusion(dim, dropout=dropout),
+            "film": lambda: FiLMFusion(dim),
+        }[fusion]()
+        self.head = UpHead(dim, num_classes, dropout)
+        self.aux_head = nn.Sequential(nn.Dropout(dropout), nn.Linear(meteo_dim, num_classes))
+        self.meteo_skip = meteo_skip
+        self.aux_weight = aux_weight
+        self.dice_weight = dice_weight
+        self.aux_logits: torch.Tensor | None = None
+
+    def train(self, mode: bool = True) -> NileViT:
+        super().train(mode)
+        if self.lora_r == 0:
+            self.backbone.eval()  # frozen: keep it deterministic
+        return self
+
+    def image_tokens(self, image: torch.Tensor) -> torch.Tensor:
+        """(B, 6, 224, 224) -> (B, 196, D) last-layer patch tokens (CLS dropped)."""
+        ctx = torch.no_grad() if self.lora_r == 0 else torch.enable_grad()
+        with ctx:
+            feats = self.backbone(image)
+        tokens = feats[-1] if isinstance(feats, list | tuple) else feats
+        return tokens[:, -GRID * GRID :]
+
+    def forward(self, batch: dict) -> torch.Tensor:
+        hm, pooled = self.meteo(batch["meteo"], batch["meteo_valid"])
+        aux = self.aux_head(pooled)  # (B, C) meteo-only patch logits
+        self.aux_logits = aux
+
+        hv = self.proj_v(self.image_tokens(batch["image"])) + self.pos
+        hf = self.fusion(hv, self.proj_m(hm), self.proj_m(pooled))
+        b, _n, d = hf.shape
+        logits = self.head(hf.transpose(1, 2).reshape(b, d, GRID, GRID))
+        if self.meteo_skip:
+            logits = logits + aux[:, :, None, None]
+        return logits
+
+    def loss(
+        self,
+        logits: torch.Tensor,
+        batch: dict,
+        *,
+        weight: torch.Tensor | None = None,
+        gamma: float = 2.0,
+    ) -> torch.Tensor:
+        """PRD 5.3: focal CE + dice_weight * Dice(classes 1-3) + aux_weight * CE(meteo head)."""
+        from nilevit.train.losses import dice_loss, patch_majority, segmentation_loss
+
+        target = batch["label"]
+        loss = segmentation_loss(logits, target, weight=weight, gamma=gamma)
+        if self.dice_weight > 0:
+            loss = loss + self.dice_weight * dice_loss(logits, target)
+        if self.aux_weight > 0 and self.aux_logits is not None:
+            patch = patch_majority(target)
+            keep = patch != LABEL_NODATA
+            if keep.any():
+                aux = F.cross_entropy(self.aux_logits[keep].float(), patch[keep], weight=weight)
+                loss = loss + self.aux_weight * aux
+        return loss
+
+
+def build_nile_vit(**kwargs) -> NileViT:
+    return NileViT(**kwargs)
+
+
+def param_budget(model: NileViT) -> dict[str, int]:
+    """Trainable parameters per module (PRD 5.4 table)."""
+    groups: dict[str, int] = {}
+    for name, p in model.named_parameters():
+        if not p.requires_grad:
+            continue
+        key = "lora" if "lora_" in name else name.split(".")[0]
+        groups[key] = groups.get(key, 0) + p.numel()
+    groups["total"] = sum(groups.values())
+    groups["frozen"] = sum(p.numel() for p in model.parameters() if not p.requires_grad)
+    return groups
+
+
+__all__ = ["FUSIONS", "NileViT", "add_lora", "build_nile_vit", "param_budget"]
