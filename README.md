@@ -54,14 +54,40 @@ Nile-ViT/
 
 ---
 
+## Baselines (M6)
+
+Spatial split (PRD 4.5), test set: 4,442 patches from held-out 1-degree blocks. Pixel-level scores;
+macro-F1 is over drought, heat and compound (class 0 excluded, PRD 7.1). Seed 20260519; all runs in
+W&B project `nile-vit`.
+
+| Model | Input | Macro-F1 | F1 drought | F1 heat | F1 compound | PR-AUC compound | mIoU | κ |
+|---|---|---|---|---|---|---|---|---|
+| LSTM (2-layer) | meteo, 90 days | **0.556** | 0.565 | 0.600 | 0.504 | 0.573 | 0.386 | 0.371 |
+| Random Forest | per-patch meteo + band stats | 0.437 | 0.518 | 0.579 | 0.215 | 0.552 | 0.292 | 0.298 |
+| ResNet-50 (scratch) | HLS, single date | 0.316 | 0.257 | 0.352 | 0.340 | 0.272 | 0.189 | 0.045 |
+| Prithvi-EO-2.0-300M linear probe | HLS, single date | 0.308 | 0.362 | 0.235 | 0.327 | 0.297 | 0.183 | 0.067 |
+| ViT-S/16 (scratch) | HLS, single date | 0.301 | 0.266 | 0.382 | 0.255 | 0.247 | 0.179 | 0.040 |
+
+Notes:
+
+- Single-date imagery alone barely beats chance (κ < 0.07), while meteorology carries most of the
+  signal. The image pipeline itself is sound (ResNet-50 memorises a 96-patch subset); the labels are
+  climate anomalies that one HLS snapshot does not reveal, which is the gap the fused model targets.
+- The labels are built from the same ERA5-Land Tmax that feeds the `chirts_*` meteo channels, so the
+  meteo-only rows partly benefit from input-label overlap (see `docs/DEVIATIONS_AND_DEFERRED.md`).
+- A second LSTM run (batch 256 on Colab instead of 64) scored 0.520 macro-F1, a guide to run-to-run
+  spread. Regenerate the table from run folders with `scripts/eval/baselines_table.py`.
+
+---
+
 ## Roadmap
 
 | Milestone | What | Status |
 |---|---|---|
-| M0 | Repo bootstrapped, CI green | 🚧 in progress |
-| M1 | TerraTorch + Prithvi-EO-2.0 smoke test on Colab | ⏳ pending |
-| M2–M5 | Data pipeline + HF dataset release | ⏳ pending |
-| M6 | Baselines table | ⏳ pending |
+| M0 | Repo bootstrapped, CI green | ✅ done |
+| M1 | TerraTorch + Prithvi-EO-2.0 smoke test on Colab | ✅ done |
+| M2–M5 | Data pipeline + HF dataset release | ✅ done |
+| M6 | Baselines table | ✅ done ([table](#baselines-m6)) |
 | M7 | Nile-ViT v0 trained | ⏳ pending |
 | M11 | Public Gradio demo | ⏳ pending |
 | M13 | CCAI workshop submission | ⏳ pending |

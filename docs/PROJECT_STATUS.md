@@ -4,7 +4,7 @@ Snapshot of every milestone (PRD §13): what is **done / open / not started**, a
 open item depends on. The PRD rule still holds: every milestone has one **binary**
 acceptance, and there is **no concurrent forward motion** past an unmet gate.
 
-**As of 2026-12-10.** M5 is **closed** (`4aaf98d`, gate passed 2026-12-07). Next up: **M6**.
+**As of 2026-12-13.** M6 is **closed** (baselines table in README, all runs in W&B). Next up: **M7**.
 Deviations and deferred items are listed in full in **`DEVIATIONS_AND_DEFERRED.md`**; this
 file only summarises them.
 
@@ -18,8 +18,8 @@ file only summarises them.
 | M3 | 2023 labels | class-3 prevalence in [0.5%, 8%] + Aug sanity check | ✅ done (`96e2dd5`) | — |
 | M4 | **Full dataset built** | 8 yr × full ROI tiled, labels, splits, leak-check passes | ✅ **done (`ccfc738`)** | — |
 | M5 | **HF dataset published** | `load_dataset(...)` works | ✅ **done (`4aaf98d`)** | — |
-| M6 | Baselines table | 5 baselines + W&B + README | ⏭ **next** | loader / DataModule; shared metrics |
-| M7 | Nile-ViT v0 | macro-F1 ≥ 0.55 (any fusion) | ⛔ not started | M6; fusion module; X2 |
+| M6 | **Baselines table** | 5 baselines + W&B + README | ✅ **done** (best: LSTM 0.556 macro-F1) | — |
+| M7 | Nile-ViT v0 | **beats the best M6 baseline** on the spatial test: macro-F1 > 0.556 **and** compound F1 > 0.504 (LSTM). Was ≥ 0.55; raised 2026-12-13 (Ammar) | ⏭ **next** | fusion module; X2 |
 | M8 | Ablations | 4 fusion × 2 backbones × 3 seeds + CIs | ⛔ not started | M7 |
 | M9 | OOD + temporal | R5 + R6 thresholds OR documented | ⛔ not started | M7/M8; **R6 data does not exist (X1)**; Q5 open |
 | M10 | Lead time | R7 threshold OR pivot narrative | ⛔ not started | M9; curated events (Q6); label lag (B4) |
@@ -109,17 +109,14 @@ Parquet, no WebDataset (C4) · meteo point series (C5) · 41% buffer exclusion (
 ## Kill-criteria reminders (PRD §13.1)
 
 - M3 passed → no pivot to subsidence.
-- No model ≥ 0.55 macro-F1 at M7 → "dataset + baselines" paper (NeurIPS D&B).
+- Fused model does not beat the best baseline at M7 (LSTM: 0.556 macro-F1, 0.504 compound F1) → "dataset + baselines" paper (NeurIPS D&B).
 - Cross-attention < late fusion + 3 pp compound-F1 → fall back to FiLM and reframe.
 - M9 OOD fails → in-distribution only, documented honestly.
 - R7 lead time (events flagged 5–14 days before the indices cross) is the scientific hook.
 
 ## Immediate next actions (in order)
 
-1. M6 data layer: torch `Dataset` / DataModule over the published Parquet (local folder or
-   Hub), normalisation, augmentations, both split protocols.
-2. Shared metrics (`nilevit/eval/metrics.py`, PRD §7.1) and a small training loop with W&B.
-3. The 5 baselines (ResNet-50, ViT-S/16 from scratch, Prithvi linear probe, LSTM meteo-only,
-   Random Forest), trained and logged; table in README.
-4. P2 cleanups that touch reproducibility (Y1, Y2, Y7, Y10) before the recipe goes public.
-5. Visibility of the HF dataset (private for now).
+1. M7 fusion model (Prithvi + LoRA, meteo Transformer, cross-attention, UPerNet), reusing the M6
+   data layer, metrics and training loop.
+2. P2 cleanups that touch reproducibility (Y1, Y2, Y7, Y10) before the recipe goes public.
+3. Visibility of the HF dataset (private until the paper).

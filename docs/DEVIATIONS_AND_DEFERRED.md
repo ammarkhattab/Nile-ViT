@@ -75,6 +75,14 @@ Columns used below:
 | E5 | **MODIS downloads are atomic** (`.tif.part` → rename) and existing files are fully read before being skipped. Corrupt files are re-downloaded (`REDO`) | `scripts/data/04_download_modis.py` |
 | E6 | **Resumable tiling manifest** `data/interim/tiling_manifest.json` (`{"done": [[tile, year], …]}`); keep the `.bak` | `scripts/data/tile_dataset.py` |
 
+### F. Baselines (PRD 13, M6)
+
+| ID | PRD | What we did | Why / consequence | Reversible | Disclosed |
+|---|---|---|---|---|---|
+| F1 | Random Forest baseline (inputs not specified) | **Per-patch tabular features**: 90-day meteo summaries (mean 7/30/90 d, min/max/std, finite fraction) + per-band HLS statistics, NDVI/NDWI; target = the patch's majority label; probabilities broadcast to pixels (`nilevit/models/rf_features.py`). Decided by Ammar 2026-12-11 | Labels are near patch-level (B1), so a per-pixel RF would only repeat each patch's value. Random splits inside one shard score ~0.84 but leak scenes; the spatial test gives 0.437 | Yes | ✅ |
+| F2 | Inputs independent of the label | The `chirts_*` meteo channels hold **the same ERA5-Land Tmax** the heat label is computed from (A4) | **Input-label overlap**: meteo-only models (LSTM 0.556, RF) partly read the label's own source. The paper must say so and report imagery-only and fused results beside them | Partly (drop or lag the overlapping channels in an ablation) | ⚠️ must be in the paper |
+| F3 | Image baselines expected to be competitive | Single-date (T=1, C3) imagery models score **near chance** on the spatial test (macro-F1 0.30–0.32, κ < 0.07), Prithvi linear probe included | Not a pipeline bug: ResNet-50 memorises a 96-patch subset. The labels are 5.5 km climate anomalies that one HLS snapshot barely shows. Bears on X2 (T=3) and on what M7 must beat | n/a | ✅ |
+
 ---
 
 ## Part 2: Not implemented, deferred, or left for later
