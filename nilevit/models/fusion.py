@@ -167,27 +167,57 @@ class UpHead(nn.Module):
         return F.interpolate(x, size=(IMAGE_SIZE, IMAGE_SIZE), mode="bilinear", align_corners=False)
 
 
-def add_lora(backbone: nn.Module, r: int, alpha: int, dropout: float) -> int:
-    """Inject LoRA adapters in place (PRD 5.2 targets: qkv, mlp.fc1, mlp.fc2).
+class LoRALinear(nn.Module):
+    """A frozen ``nn.Linear`` plus a trainable low-rank update (Hu et al. 2021).
 
-    Freezes the backbone, then unfreezes only the adapter weights. Returns the number of
+    ``y = base(x) + (alpha / r) * B(A(dropout(x)))`` with B initialised to zero, so the
+    wrapped layer starts out identical to the pretrained one. Written here instead of
+    using ``peft`` so the adapters do not depend on the peft/transformers versions that
+    happen to be installed (Colab's broke ``peft.inject_adapter_in_model``).
+    """
+
+    def __init__(self, base: nn.Linear, r: int, alpha: float, dropout: float) -> None:
+        super().__init__()
+        self.base = base
+        self.base.requires_grad_(False)
+        self.lora_A = nn.Linear(base.in_features, r, bias=False)
+        self.lora_B = nn.Linear(r, base.out_features, bias=False)
+        nn.init.kaiming_uniform_(self.lora_A.weight, a=5**0.5)
+        nn.init.zeros_(self.lora_B.weight)
+        self.drop = nn.Dropout(dropout)
+        self.scaling = alpha / r
+
+    @property
+    def weight(self) -> torch.Tensor:  # for code that reads ``layer.weight`` directly
+        return self.base.weight
+
+    @property
+    def bias(self) -> torch.Tensor | None:
+        return self.base.bias
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return self.base(x) + self.lora_B(self.lora_A(self.drop(x))) * self.scaling
+
+
+def add_lora(backbone: nn.Module, r: int, alpha: int, dropout: float) -> int:
+    """Wrap the PRD 5.2 targets (``qkv``, ``mlp.fc1``, ``mlp.fc2``) with LoRA in place.
+
+    Freezes the backbone; only the adapter weights train. Returns the number of
     adapted linear layers.
     """
-    from peft import LoraConfig, inject_adapter_in_model
-
     backbone.requires_grad_(False)
-    config = LoraConfig(
-        r=r, lora_alpha=alpha, lora_dropout=dropout, target_modules=list(LORA_TARGETS)
-    )
-    inject_adapter_in_model(config, backbone)
-    n = 0
-    for name, p in backbone.named_parameters():
-        if "lora_" in name:
-            p.requires_grad_(True)
-            n += name.endswith("lora_A.default.weight")
-    if n == 0:
+    targets = [
+        name
+        for name, module in backbone.named_modules()
+        if isinstance(module, nn.Linear) and name.rsplit(".", 1)[-1] in LORA_TARGETS
+    ]
+    if not targets:
         raise RuntimeError(f"LoRA found none of {LORA_TARGETS} in the backbone")
-    return n
+    for name in targets:
+        parent_name, _, child = name.rpartition(".")
+        parent = backbone.get_submodule(parent_name) if parent_name else backbone
+        setattr(parent, child, LoRALinear(getattr(parent, child), r, alpha, dropout))
+    return len(targets)
 
 
 class NileViT(nn.Module):
@@ -323,4 +353,4 @@ def param_budget(model: NileViT) -> dict[str, int]:
     return groups
 
 
-__all__ = ["FUSIONS", "NileViT", "add_lora", "build_nile_vit", "param_budget"]
+__all__ = ["FUSIONS", "LoRALinear", "NileViT", "add_lora", "build_nile_vit", "param_budget"]

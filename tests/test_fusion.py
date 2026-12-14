@@ -16,10 +16,9 @@ import pytest
 import nilevit  # noqa: F401  (first: points PROJ at the venv before terratorch loads)
 
 torch = pytest.importorskip("torch")
-pytest.importorskip("peft")
 pytest.importorskip("terratorch")
 
-from nilevit.models.fusion import FUSIONS, NileViT, param_budget  # noqa: E402
+from nilevit.models.fusion import FUSIONS, LoRALinear, NileViT, param_budget  # noqa: E402
 from nilevit.train.loop import checkpoint_state, load_best  # noqa: E402
 from nilevit.train.losses import dice_loss, patch_majority  # noqa: E402
 from tests.test_nile_compound import release  # noqa: E402, F401  (fixture)
@@ -71,6 +70,15 @@ def test_lora_only_trains_adapters() -> None:
         n for n, p in model.backbone.named_parameters() if p.requires_grad and "lora_" not in n
     ]
     assert trainable_backbone == []
+
+
+def test_lora_linear_starts_as_identity() -> None:
+    base = torch.nn.Linear(8, 24)
+    layer = LoRALinear(base, r=4, alpha=4, dropout=0.0)
+    x = torch.randn(3, 8)
+    assert torch.allclose(layer(x), base(x))
+    assert layer.weight is base.weight and not base.weight.requires_grad
+    assert layer.lora_A.weight.requires_grad and layer.lora_B.weight.requires_grad
 
 
 def test_frozen_backbone_option() -> None:
