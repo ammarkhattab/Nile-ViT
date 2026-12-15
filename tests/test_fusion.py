@@ -168,13 +168,15 @@ def test_training_script_smoke(release: Path, tmp_path: Path, monkeypatch) -> No
     )
     args = (
         f"nile_vit --source {release} --config {cfg} --random-init --fusion film "
-        f"--num-workers 0 --max-steps-per-epoch 2 --out-dir {tmp_path / 'runs'} "
+        f"--num-workers 0 --max-steps-per-epoch 2 --focal-gamma 0 --dice-weight 0 --out-dir {tmp_path / 'runs'} "
         f"--run-name smoke --class-weights {REPO_ROOT / 'configs' / 'class_weights_v1.json'}"
     )
     result = CliRunner().invoke(module.app, args.split())
     assert result.exit_code == 0, result.output
     assert "M7 gate:" in result.output
+    assert "meteo head alone" in result.output
     out = json.loads((tmp_path / "runs" / "smoke" / "results.json").read_text())
     assert out["model"] == "nile_vit" and "m7_gate" in out
+    assert "meteo_head" in out["splits"]["test"]
     best = torch.load(tmp_path / "runs" / "smoke" / "best.pt", weights_only=False)
     assert any("lora_" in k for k in best["model"])

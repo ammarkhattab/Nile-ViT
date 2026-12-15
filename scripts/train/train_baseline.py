@@ -114,6 +114,8 @@ def main(
         None, help="Nile-ViT only: cross_attn | late_concat | film (overrides the YAML)."
     ),
     lora_r: int | None = typer.Option(None, help="Nile-ViT only: LoRA rank; 0 = frozen."),
+    focal_gamma: float | None = typer.Option(None, help="Override the YAML (0 = plain CE)."),
+    dice_weight: float | None = typer.Option(None, help="Nile-ViT only: PRD 5.3 lambda_dice."),
     run_name: str | None = typer.Option(None, help="Default <model>-<protocol>-<seed>-<date>."),
     resume: bool = typer.Option(False, help="Continue <out-dir>/<run-name>/last.pt."),
     amp_dtype: str = typer.Option("auto", help="auto (bf16 on L4/A100) | bf16 | fp16."),
@@ -136,8 +138,12 @@ def main(
             model_args["fusion"] = fusion
         if lora_r is not None:
             model_args["lora_r"] = lora_r
-    elif fusion is not None or lora_r is not None:
-        raise typer.BadParameter("--fusion and --lora-r apply to nile_vit only")
+        if dice_weight is not None:
+            model_args["dice_weight"] = dice_weight
+    elif fusion is not None or lora_r is not None or dice_weight is not None:
+        raise typer.BadParameter("--fusion, --lora-r and --dice-weight apply to nile_vit only")
+    if focal_gamma is not None:
+        spec["focal_gamma"] = focal_gamma
 
     image_norm = resolve_image_norm(
         spec.get("image_norm", "prithvi"), source, image_norm_cache, protocol
@@ -218,6 +224,12 @@ def main(
             f"{split}: macro-F1 {r['macro_f1']:.4f}  compound F1 {r['f1'][3]:.4f}  "
             f"compound PR-AUC {r['compound_pr_auc']:.4f}  mIoU {r['miou']:.4f}"
         )
+        if "meteo_head" in r:
+            m = r["meteo_head"]
+            typer.echo(
+                f"{split} (meteo head alone): macro-F1 {m['macro_f1']:.4f}  "
+                f"compound F1 {m['f1'][3]:.4f}"
+            )
     if model == "nile_vit" and protocol == "spatial":
         results["m7_gate"] = m7_gate(results["splits"]["test"])
         g = results["m7_gate"]
@@ -232,6 +244,8 @@ def main(
 
         for split, r in results["splits"].items():
             wb.summary.update(flat_metrics(r, prefix=f"{split}/"))
+            if "meteo_head" in r:
+                wb.summary.update(flat_metrics(r["meteo_head"], prefix=f"{split}_meteo_head/"))
         wb.finish()
     typer.echo(f"wrote {run_dir / 'results.json'}")
 

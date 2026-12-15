@@ -124,8 +124,11 @@ def make_loader(dataset, cfg: TrainConfig, *, shuffle: bool) -> DataLoader:
 
 @torch.no_grad()
 def evaluate(model, dataset, cfg: TrainConfig, device: torch.device, max_steps=None) -> dict:
+    """Scores on ``dataset``. For Nile-ViT the result also carries ``meteo_head``: the same
+    metrics for its meteo-only patch logits alone, which shows what the imagery adds."""
     model.eval()
     metrics = SegmentationMetrics()
+    meteo = SegmentationMetrics() if hasattr(model, "aux_logits") else None
     use_amp = cfg.amp and device.type == "cuda"
     dtype = autocast_dtype(cfg, device)
     for step, batch in enumerate(make_loader(dataset, cfg, shuffle=False)):
@@ -135,7 +138,13 @@ def evaluate(model, dataset, cfg: TrainConfig, device: torch.device, max_steps=N
         with torch.autocast(device.type, dtype=dtype, enabled=use_amp):
             logits = model(batch)
         metrics.update(logits.float(), batch["label"])
-    return metrics.compute()
+        if meteo is not None and model.aux_logits is not None:
+            aux = model.aux_logits.float()[:, :, None, None].expand_as(logits)
+            meteo.update(aux, batch["label"])
+    result = metrics.compute()
+    if meteo is not None:
+        result["meteo_head"] = meteo.compute()
+    return result
 
 
 def fit(
@@ -234,10 +243,13 @@ def fit(
             "data_wait_seconds": round(data_wait, 1),
             **flat_metrics(val, prefix="val/"),
         }
+        if "meteo_head" in val:
+            row.update(flat_metrics(val["meteo_head"], prefix="val_meteo_head/"))
         history.append(row)
         log(
             f"epoch {epoch:3d}  loss {row['train_loss']:.4f}  val macro-F1 "
-            f"{val['macro_f1']:.4f}  compound F1 {val['f1'][3]:.4f}  ({row['seconds']}s; "
+            f"{val['macro_f1']:.4f}  compound F1 {val['f1'][3]:.4f}{_meteo_note(val)}  "
+            f"({row['seconds']}s; "
             f"train {row['train_seconds']}s, waiting on data {row['data_wait_seconds']}s)"
         )
         if wb is not None:
@@ -284,6 +296,11 @@ def fit(
         wb.summary.update({"best_val_macro_f1": best, "best_epoch": best_epoch})
     summary["wandb_run"] = wb
     return summary
+
+
+def _meteo_note(result: dict) -> str:
+    m = result.get("meteo_head")
+    return "" if m is None else f"  [meteo head alone {m['macro_f1']:.4f}]"
 
 
 def checkpoint_state(model: torch.nn.Module) -> dict:
