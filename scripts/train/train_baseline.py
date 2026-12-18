@@ -116,6 +116,9 @@ def main(
     lora_r: int | None = typer.Option(None, help="Nile-ViT only: LoRA rank; 0 = frozen."),
     focal_gamma: float | None = typer.Option(None, help="Override the YAML (0 = plain CE)."),
     dice_weight: float | None = typer.Option(None, help="Nile-ViT only: PRD 5.3 lambda_dice."),
+    meteo_init: Path | None = typer.Option(
+        None, help="Nile-ViT (meteo_encoder: lstm) only: warm-start from an lstm_meteo best.pt."
+    ),
     run_name: str | None = typer.Option(None, help="Default <model>-<protocol>-<seed>-<date>."),
     resume: bool = typer.Option(False, help="Continue <out-dir>/<run-name>/last.pt."),
     amp_dtype: str = typer.Option("auto", help="auto (bf16 on L4/A100) | bf16 | fp16."),
@@ -140,7 +143,11 @@ def main(
             model_args["lora_r"] = lora_r
         if dice_weight is not None:
             model_args["dice_weight"] = dice_weight
-    elif fusion is not None or lora_r is not None or dice_weight is not None:
+        if meteo_init is not None:
+            if not meteo_init.exists():
+                raise typer.BadParameter(f"--meteo-init {meteo_init} does not exist")
+            model_args["meteo_init"] = str(meteo_init)
+    elif fusion is not None or lora_r is not None or dice_weight is not None or meteo_init:
         raise typer.BadParameter("--fusion, --lora-r and --dice-weight apply to nile_vit only")
     if focal_gamma is not None:
         spec["focal_gamma"] = focal_gamma

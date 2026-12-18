@@ -36,6 +36,7 @@ IMAGE_SIZE = 224
 GRID = IMAGE_SIZE // 16
 PRITHVI_BANDS = ["BLUE", "GREEN", "RED", "NIR_NARROW", "SWIR_1", "SWIR_2"]
 FUSIONS = ("cross_attn", "late_concat", "film")
+METEO_ENCODERS = ("transformer", "lstm")
 LORA_TARGETS = ("qkv", "fc1", "fc2")
 
 
@@ -93,6 +94,30 @@ class MeteoEncoder(nn.Module):
         x = torch.cat([self.cls.expand(b, -1, -1), x], dim=1)
         x = self.norm(self.encoder(x))
         return x[:, 1:], x[:, 0]
+
+
+class LSTMMeteoEncoder(nn.Module):
+    """The M6 LSTM baseline's encoder: (values + flags) -> 2-layer LSTM.
+
+    Returns per-day states ``(B, 90, hidden)`` as fusion tokens and the last layer's final
+    state ``(B, hidden)`` as the pooled vector. Parameter names match
+    ``nilevit.models.baselines.LSTMMeteo`` so its checkpoint loads (``meteo_init``).
+    """
+
+    def __init__(
+        self, channels: int = 7, *, hidden: int = 128, layers: int = 2, dropout: float = 0.2
+    ) -> None:
+        super().__init__()
+        self.lstm = nn.LSTM(
+            2 * channels, hidden, num_layers=layers, batch_first=True, dropout=dropout
+        )
+
+    def forward(
+        self, meteo: torch.Tensor, valid: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        x = torch.cat([meteo, valid.to(meteo.dtype)], dim=-1)
+        out, (h, _) = self.lstm(x)
+        return out, h[-1]
 
 
 class CrossAttnFusion(nn.Module):
@@ -248,10 +273,15 @@ class NileViT(nn.Module):
         meteo_skip: bool = True,
         aux_weight: float = 0.1,
         dice_weight: float = 0.3,
+        meteo_encoder: str = "transformer",
+        meteo_dropout: float = 0.2,
+        meteo_init: str | None = None,
     ) -> None:
         super().__init__()
         if fusion not in FUSIONS:
             raise ValueError(f"fusion {fusion!r}: choose from {FUSIONS} (early_concat: M8)")
+        if meteo_encoder not in METEO_ENCODERS:
+            raise ValueError(f"meteo_encoder {meteo_encoder!r}: choose from {METEO_ENCODERS}")
         from terratorch.registry import BACKBONE_REGISTRY
 
         self.backbone = BACKBONE_REGISTRY.build(
@@ -264,10 +294,15 @@ class NileViT(nn.Module):
             self.backbone.requires_grad_(False)
         vis_dim = getattr(self.backbone, "embed_dim", None) or (1024 if "300" in backbone else 0)
 
-        self.meteo = MeteoEncoder(
-            d_model=meteo_dim, heads=meteo_heads, layers=meteo_layers, ffn=meteo_ffn,
-            dropout=dropout,
-        )  # fmt: skip
+        if meteo_encoder == "lstm":
+            self.meteo = LSTMMeteoEncoder(
+                hidden=meteo_dim, layers=meteo_layers, dropout=meteo_dropout
+            )
+        else:
+            self.meteo = MeteoEncoder(
+                d_model=meteo_dim, heads=meteo_heads, layers=meteo_layers, ffn=meteo_ffn,
+                dropout=dropout,
+            )  # fmt: skip
         self.proj_v = nn.Sequential(nn.LayerNorm(vis_dim), nn.Linear(vis_dim, dim))
         self.proj_m = nn.Linear(meteo_dim, dim)
         self.pos = nn.Parameter(torch.zeros(1, GRID * GRID, dim))
@@ -284,6 +319,29 @@ class NileViT(nn.Module):
         self.aux_weight = aux_weight
         self.dice_weight = dice_weight
         self.aux_logits: torch.Tensor | None = None
+        if meteo_init:
+            self.load_meteo_baseline(meteo_init)
+
+    def load_meteo_baseline(self, path: str) -> None:
+        """Warm-start from an M6 ``lstm_meteo`` checkpoint (``best.pt``).
+
+        Loads its LSTM into the meteo encoder and its classifier into the meteo head, and
+        zeroes the image head's last layer. With ``meteo_skip`` the model then starts out
+        making exactly the LSTM baseline's predictions, and training learns what the
+        imagery adds on top (deviation G7).
+        """
+        if not isinstance(self.meteo, LSTMMeteoEncoder):
+            raise ValueError("meteo_init needs meteo_encoder: lstm")
+        state = torch.load(path, map_location="cpu", weights_only=False)
+        state = state.get("model", state)
+        lstm = {k.removeprefix("lstm."): v for k, v in state.items() if k.startswith("lstm.")}
+        head = {k.removeprefix("head."): v for k, v in state.items() if k.startswith("head.")}
+        if not lstm or not head:
+            raise KeyError(f"{path}: not an lstm_meteo checkpoint (no lstm.* / head.* keys)")
+        self.meteo.lstm.load_state_dict(lstm)  # strict: shapes must match the baseline
+        self.aux_head.load_state_dict(head)
+        for p in self.head.out.parameters():
+            nn.init.zeros_(p)
 
     def train(self, mode: bool = True) -> NileViT:
         super().train(mode)
@@ -353,4 +411,13 @@ def param_budget(model: NileViT) -> dict[str, int]:
     return groups
 
 
-__all__ = ["FUSIONS", "LoRALinear", "NileViT", "add_lora", "build_nile_vit", "param_budget"]
+__all__ = [
+    "FUSIONS",
+    "METEO_ENCODERS",
+    "LSTMMeteoEncoder",
+    "LoRALinear",
+    "NileViT",
+    "add_lora",
+    "build_nile_vit",
+    "param_budget",
+]

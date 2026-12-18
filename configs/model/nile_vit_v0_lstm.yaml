@@ -1,0 +1,29 @@
+# M7: Nile-ViT v0 with the M6 LSTM as the meteo encoder (deviation G7); everything else as in
+# nile_vit_v0.yaml. Warm-start from the LSTM baseline with --meteo-init <lstm_meteo best.pt>.
+# Gate: spatial test macro-F1 > 0.556 and compound F1 > 0.504 (the LSTM baseline).
+model: nile_vit
+model_args:
+  pretrained: true
+  lora_r: 16              # PRD 5.2 (qkv, mlp.fc1, mlp.fc2); 0 = frozen backbone
+  lora_alpha: 16
+  lora_dropout: 0.05
+  fusion: cross_attn      # cross_attn | late_concat | film
+  dim: 512
+  meteo_encoder: lstm     # the M6 baseline's 2-layer LSTM (values + validity flags)
+  meteo_dim: 128          # LSTM hidden size, as in the baseline
+  meteo_layers: 2
+  meteo_dropout: 0.2
+  dropout: 0.1
+  meteo_skip: true        # meteo-only patch logits added to every pixel (see fusion.py)
+  aux_weight: 0.1         # PRD 5.3 lambda_aux
+  dice_weight: 0.3        # PRD 5.3 lambda_dice
+image_norm: prithvi       # the backbone's pretraining statistics
+use_image: true
+augment: true
+focal_gamma: 2.0          # PRD 5.3
+epochs: 30
+batch_size: 16
+lr: 5.0e-4                # PRD says 1e-3; halved for the 4-layer meteo Transformer
+weight_decay: 0.05
+warmup_steps: 500
+patience: 6

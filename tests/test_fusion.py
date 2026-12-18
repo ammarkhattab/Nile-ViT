@@ -180,3 +180,28 @@ def test_training_script_smoke(release: Path, tmp_path: Path, monkeypatch) -> No
     assert "meteo_head" in out["splits"]["test"]
     best = torch.load(tmp_path / "runs" / "smoke" / "best.pt", weights_only=False)
     assert any("lora_" in k for k in best["model"])
+
+
+def test_lstm_warm_start_reproduces_baseline(tmp_path: Path) -> None:
+    """Warm-started from an lstm_meteo checkpoint, the fused model's output is exactly the
+    LSTM baseline's patch logits on every pixel (the image head starts at zero)."""
+    from nilevit.models.baselines import LSTMMeteo
+
+    torch.manual_seed(0)
+    lstm = LSTMMeteo().eval()
+    torch.save({"model": lstm.state_dict()}, tmp_path / "best.pt")
+    model = _model(
+        meteo_encoder="lstm", meteo_dim=128, meteo_layers=2, meteo_init=str(tmp_path / "best.pt")
+    ).eval()
+    batch = _batch(2)
+    with torch.no_grad():
+        fused, base = model(batch), lstm(batch)
+    assert torch.allclose(fused, base, atol=1e-5)
+
+
+def test_meteo_init_needs_lstm_encoder(tmp_path: Path) -> None:
+    from nilevit.models.baselines import LSTMMeteo
+
+    torch.save({"model": LSTMMeteo().state_dict()}, tmp_path / "best.pt")
+    with pytest.raises(ValueError, match="meteo_encoder: lstm"):
+        _model(meteo_init=str(tmp_path / "best.pt"))

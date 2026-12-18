@@ -94,6 +94,7 @@ Columns used below:
 | G4 | 6.2 LR 1e-3; 5.1 cross-attn block | LR **5e-4**; the fusion block has a 1x-width feed-forward after the cross-attention | Stability of the 4-layer meteo Transformer; keeps trainable params at 11.5 M inside the 5.4 budget [9 M, 12 M] | Yes | ✅ |
 | G5 | 6.1 two-stage training with cached embeddings | **End-to-end** LoRA training on Colab (no embedding cache) | Colab L4/A100 fits Prithvi-300M + LoRA directly; caching would freeze LoRA and drop augmentation | Yes | ✅ |
 | G6 | 5.1 fusion options include `early_concat` | Not implemented in v0 (raises) | Needs the backbone retrained; left to M8 if wanted | Yes | ✅ |
+| G7 | 5.1 step 2 meteo encoder = 4-layer Transformer + Time2Vec | Option `meteo_encoder: lstm` (the M6 baseline's 2-layer LSTM), optionally **warm-started from the LSTM baseline checkpoint** (`--meteo-init`), image head zero-initialised so training starts from the LSTM's predictions (`configs/model/nile_vit_v0_lstm.yaml`) | M7 runs 1-2: the Transformer branch alone scores 0.506 test macro-F1 vs the LSTM's 0.556, while imagery adds ~+0.015. If warm-started, the paper must say the fused model is staged on top of the baseline | Yes (config) | ⚠️ paper must say so if used |
 ---
 
 ## Part 2: Not implemented, deferred, or left for later
