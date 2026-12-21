@@ -78,6 +78,11 @@ Notes:
 - A second LSTM run (batch 256 on Colab instead of 64) scored 0.520 macro-F1, a guide to run-to-run
   spread. Regenerate the table from run folders with `scripts/eval/baselines_table.py`.
 
+**Nile-ViT v0 (M7).** Prithvi-EO-2.0 + LoRA fused with the LSTM meteo encoder (warm-started from the
+LSTM baseline): test macro-F1 **0.582**, compound F1 **0.527**, compound PR-AUC 0.598. Its meteo head
+alone scores 0.584, so with single-date imagery the gain comes from the training recipe, not from
+the images. Details in `docs/PROJECT_STATUS.md` (M7 closure evidence).
+
 ---
 
 ## Roadmap
@@ -88,7 +93,7 @@ Notes:
 | M1 | TerraTorch + Prithvi-EO-2.0 smoke test on Colab | ✅ done |
 | M2–M5 | Data pipeline + HF dataset release | ✅ done |
 | M6 | Baselines table | ✅ done ([table](#baselines-m6)) |
-| M7 | Nile-ViT v0 trained | ⏳ pending |
+| M7 | Nile-ViT v0 trained | ✅ done (0.582 macro-F1; imagery adds ≈ 0, see below) |
 | M11 | Public Gradio demo | ⏳ pending |
 | M13 | CCAI workshop submission | ⏳ pending |
 

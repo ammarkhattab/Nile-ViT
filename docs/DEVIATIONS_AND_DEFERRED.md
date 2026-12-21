@@ -95,6 +95,7 @@ Columns used below:
 | G5 | 6.1 two-stage training with cached embeddings | **End-to-end** LoRA training on Colab (no embedding cache) | Colab L4/A100 fits Prithvi-300M + LoRA directly; caching would freeze LoRA and drop augmentation | Yes | ✅ |
 | G6 | 5.1 fusion options include `early_concat` | Not implemented in v0 (raises) | Needs the backbone retrained; left to M8 if wanted | Yes | ✅ |
 | G7 | 5.1 step 2 meteo encoder = 4-layer Transformer + Time2Vec | Option `meteo_encoder: lstm` (the M6 baseline's 2-layer LSTM), optionally **warm-started from the LSTM baseline checkpoint** (`--meteo-init`), image head zero-initialised so training starts from the LSTM's predictions (`configs/model/nile_vit_v0_lstm.yaml`) | M7 runs 1-2: the Transformer branch alone scores 0.506 test macro-F1 vs the LSTM's 0.556, while imagery adds ~+0.015. If warm-started, the paper must say the fused model is staged on top of the baseline | Yes (config) | ⚠️ paper must say so if used |
+| G8 | Fused model expected to gain from imagery (PRD 2.1) | **Imagery adds ≈ 0** in v0: run 3a fused 0.582 vs its meteo head alone 0.584 (test macro-F1); runs 1-2 the same pattern | The M7 gain over the LSTM is the training recipe (focal + Dice + aux, warm start), not fusion. Closed M7 with disclosure (Ammar, 2026-12-20); M8 must measure the imagery contribution with seeds and a meteo-only control | n/a | ⚠️ must be in the paper |
 ---
 
 ## Part 2: Not implemented, deferred, or left for later

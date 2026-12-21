@@ -4,7 +4,7 @@ Snapshot of every milestone (PRD §13): what is **done / open / not started**, a
 open item depends on. The PRD rule still holds: every milestone has one **binary**
 acceptance, and there is **no concurrent forward motion** past an unmet gate.
 
-**As of 2026-12-13.** M6 is **closed** (baselines table in README, all runs in W&B). Next up: **M7**.
+**As of 2026-12-20.** M7 is **closed** (gate passed by run 3a; see "M7 closure evidence"). Next up: **M8**.
 Deviations and deferred items are listed in full in **`DEVIATIONS_AND_DEFERRED.md`**; this
 file only summarises them.
 
@@ -19,7 +19,7 @@ file only summarises them.
 | M4 | **Full dataset built** | 8 yr × full ROI tiled, labels, splits, leak-check passes | ✅ **done (`ccfc738`)** | — |
 | M5 | **HF dataset published** | `load_dataset(...)` works | ✅ **done (`4aaf98d`)** | — |
 | M6 | **Baselines table** | 5 baselines + W&B + README | ✅ **done** (best: LSTM 0.556 macro-F1) | — |
-| M7 | Nile-ViT v0 | **beats the best M6 baseline** on the spatial test: macro-F1 > 0.556 **and** compound F1 > 0.504 (LSTM). Was ≥ 0.55; raised 2026-12-13 (Ammar) | 🔄 **in progress**: model + tests written (`nilevit/models/fusion.py`, `notebooks/04_nile_vit.ipynb`); awaiting the Colab run | Colab run |
+| M7 | Nile-ViT v0 | **beats the best M6 baseline** on the spatial test: macro-F1 > 0.556 **and** compound F1 > 0.504 (LSTM). Was ≥ 0.55; raised 2026-12-13 (Ammar) | ✅ **done**: 0.582 / 0.527 (run 3a, LSTM encoder warm-started, G7). Imagery adds ≈ 0 (meteo head alone 0.584) | — |
 | M8 | Ablations | 4 fusion × 2 backbones × 3 seeds + CIs | ⛔ not started | M7 |
 | M9 | OOD + temporal | R5 + R6 thresholds OR documented | ⛔ not started | M7/M8; **R6 data does not exist (X1)**; Q5 open |
 | M10 | Lead time | R7 threshold OR pivot narrative | ⛔ not started | M9; curated events (Q6); label lag (B4) |
@@ -106,6 +106,25 @@ Parquet, no WebDataset (C4) · meteo point series (C5) · 41% buffer exclusion (
   counts and global stats unchanged.
 - Hub split `val` is named `validation`; the `split` column keeps `val`.
 
+## M7 closure evidence
+
+Spatial test (4,442 patches), seed 20260519, Colab L4, batch 16, ~6 min/epoch. All runs in W&B `nile-vit`.
+
+| Run | Meteo encoder | Loss | Test macro-F1 | Compound F1 | PR-AUC | Meteo head alone (macro / compound) | Gate |
+|---|---|---|---|---|---|---|---|
+| 1 `cross_attn-r16` | Transformer (PRD) | focal + Dice + aux | 0.520 | 0.517 | 0.568 | 0.506 / 0.487 | FAIL |
+| 2 `cross_attn-r16-ce` | Transformer | weighted CE only | 0.440 | 0.263 | 0.467 | 0.430 / 0.244 | FAIL |
+| 3a `cross_attn-r16-lstm-warm` | LSTM, warm-started from the M6 LSTM (G7) | focal + Dice + aux | **0.582** | **0.527** | 0.598 | 0.584 / 0.543 | **PASS** |
+
+Run 3a: drought F1 0.577, heat 0.641; best epoch 2 of 9 (val 0.529).
+
+**Finding (decided by Ammar 2026-12-20: close M7 and disclose).** In every run the fused output
+scores about the same as its own meteo head, so single-date imagery adds ≈ 0. The gain over the
+LSTM baseline comes from fine-tuning the LSTM with the PRD loss (focal + Dice + aux), not from
+fusion. Combined with F2 (input-label overlap) and F3 (imagery near chance), the paper must not
+claim a multimodal gain from v0. M8 tests whether any fusion, the frozen backbone, or T=3 imagery
+(X2) changes this; a meteo-only fine-tuned LSTM belongs in the M8 table as a control.
+
 ## Kill-criteria reminders (PRD §13.1)
 
 - M3 passed → no pivot to subsidence.
@@ -116,7 +135,7 @@ Parquet, no WebDataset (C4) · meteo point series (C5) · 41% buffer exclusion (
 
 ## Immediate next actions (in order)
 
-1. M7 fusion model (Prithvi + LoRA, meteo Transformer, cross-attention, UPerNet), reusing the M6
-   data layer, metrics and training loop.
+1. M8 ablations: fusions (cross_attn, late_concat, film) × backbone (LoRA r16, frozen) × 3 seeds,
+   plus a meteo-only control trained with the same loss; report the imagery contribution with CIs.
 2. P2 cleanups that touch reproducibility (Y1, Y2, Y7, Y10) before the recipe goes public.
 3. Visibility of the HF dataset (private until the paper).
