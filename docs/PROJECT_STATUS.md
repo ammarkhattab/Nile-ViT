@@ -4,7 +4,7 @@ Snapshot of every milestone (PRD §13): what is **done / open / not started**, a
 open item depends on. The PRD rule still holds: every milestone has one **binary**
 acceptance, and there is **no concurrent forward motion** past an unmet gate.
 
-**As of 2026-12-20.** M7 is **closed** (gate passed by run 3a; see "M7 closure evidence"). Next up: **M8**.
+**As of 2026-12-22.** M7 is **closed** (gate passed by run 3a; see "M7 closure evidence"). **M8** code is built; its 30 Colab runs are pending.
 Deviations and deferred items are listed in full in **`DEVIATIONS_AND_DEFERRED.md`**; this
 file only summarises them.
 
@@ -20,7 +20,7 @@ file only summarises them.
 | M5 | **HF dataset published** | `load_dataset(...)` works | ✅ **done (`4aaf98d`)** | — |
 | M6 | **Baselines table** | 5 baselines + W&B + README | ✅ **done** (best: LSTM 0.556 macro-F1) | — |
 | M7 | Nile-ViT v0 | **beats the best M6 baseline** on the spatial test: macro-F1 > 0.556 **and** compound F1 > 0.504 (LSTM). Was ≥ 0.55; raised 2026-12-13 (Ammar) | ✅ **done**: 0.582 / 0.527 (run 3a, LSTM encoder warm-started, G7). Imagery adds ≈ 0 (meteo head alone 0.584) | — |
-| M8 | Ablations | 4 fusion × 2 backbones × 3 seeds + CIs | ⛔ not started | M7 |
+| M8 | Ablations | 4 fusion × 2 backbones × 3 seeds + CIs | 🟡 code built (`05_ablations.ipynb`), runs pending | Colab GPU time |
 | M9 | OOD + temporal | R5 + R6 thresholds OR documented | ⛔ not started | M7/M8; **R6 data does not exist (X1)**; Q5 open |
 | M10 | Lead time | R7 threshold OR pivot narrative | ⛔ not started | M9; curated events (Q6); label lag (B4) |
 | M11 | Demo live | Gradio Space, (date, lat, lon) → map ≤ 15 s | ⛔ not started | M7+ |
@@ -135,7 +135,7 @@ claim a multimodal gain from v0. M8 tests whether any fusion, the frozen backbon
 
 ## Immediate next actions (in order)
 
-1. M8 ablations: fusions (cross_attn, late_concat, film) × backbone (LoRA r16, frozen) × 3 seeds,
-   plus a meteo-only control trained with the same loss; report the imagery contribution with CIs.
+1. Run `notebooks/05_ablations.ipynb` on Colab until the report prints `M8 gate: PASS` (30 runs: the
+   24-run grid plus the meteo-only and no-skip controls), then copy the report to `docs/ablations/`.
 2. P2 cleanups that touch reproducibility (Y1, Y2, Y7, Y10) before the recipe goes public.
 3. Visibility of the HF dataset (private until the paper).

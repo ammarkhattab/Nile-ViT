@@ -13,6 +13,11 @@ Usage:
     uv run python scripts/train/train_baseline.py prithvi_probe \
         --source data/hf/nile-compound-2017-2024
     uv run python scripts/train/train_baseline.py nile_vit --fusion film
+    uv run python scripts/train/train_baseline.py nile_vit --backbone clay
+    uv run python scripts/train/train_baseline.py lstm_meteo --eval-checkpoint best.pt
+
+Besides ``results.json`` every run writes ``<split>_samples.npz`` (one confusion matrix per
+test patch), which ``scripts/eval/ablation_table.py`` bootstraps for the M8 intervals.
 """
 
 from __future__ import annotations
@@ -31,6 +36,11 @@ EVAL_SPLITS = {"spatial": ("test",), "temporal": ("test", "ood_time")}
 # M7 gate (decided 2026-12-13): beat the best M6 baseline (LSTM) on the spatial test.
 M7_GATE = {"macro_f1": 0.556, "compound_f1": 0.504}
 PRETRAINED_MODELS = ("prithvi_probe", "nile_vit")
+# --backbone: (TerraTorch registry name, image normalisation)
+BACKBONES = {
+    "prithvi": ("terratorch_prithvi_eo_v2_300", "prithvi"),
+    "clay": ("timm_clay_v1_base", "clay"),
+}
 
 
 def load_yaml(path: Path) -> dict:
@@ -111,13 +121,23 @@ def main(
         True, "--pretrained/--random-init", help="Prithvi probe and Nile-ViT only."
     ),
     fusion: str | None = typer.Option(
-        None, help="Nile-ViT only: cross_attn | late_concat | film (overrides the YAML)."
+        None, help="Nile-ViT only: cross_attn | late_concat | film | early_concat."
+    ),
+    backbone: str | None = typer.Option(None, help="Nile-ViT only: prithvi | clay (v1)."),
+    meteo_only: bool = typer.Option(
+        False, "--meteo-only", help="Nile-ViT only: no image path (M8 control)."
+    ),
+    no_meteo_skip: bool = typer.Option(
+        False, "--no-meteo-skip", help="Nile-ViT only: drop the meteo logit skip (M8 control)."
     ),
     lora_r: int | None = typer.Option(None, help="Nile-ViT only: LoRA rank; 0 = frozen."),
     focal_gamma: float | None = typer.Option(None, help="Override the YAML (0 = plain CE)."),
     dice_weight: float | None = typer.Option(None, help="Nile-ViT only: PRD 5.3 lambda_dice."),
     meteo_init: Path | None = typer.Option(
         None, help="Nile-ViT (meteo_encoder: lstm) only: warm-start from an lstm_meteo best.pt."
+    ),
+    eval_checkpoint: Path | None = typer.Option(
+        None, help="Skip training: score this best.pt on the held-out split(s)."
     ),
     run_name: str | None = typer.Option(None, help="Default <model>-<protocol>-<seed>-<date>."),
     resume: bool = typer.Option(False, help="Continue <out-dir>/<run-name>/last.pt."),
@@ -126,7 +146,7 @@ def main(
     """Train one baseline, then evaluate it on the held-out split(s)."""
     from nilevit.data import nile_compound as nc
     from nilevit.models.baselines import count_parameters
-    from nilevit.train.loop import TrainConfig, evaluate, fit, load_best
+    from nilevit.train.loop import TrainConfig, evaluate, fit, load_best, seed_everything
     from nilevit.train.losses import load_class_weights
 
     cfg_path = config or DEFAULT_CONFIGS.get(model, CONFIG_DIR / f"{model}.yaml")
@@ -141,14 +161,27 @@ def main(
             model_args["fusion"] = fusion
         if lora_r is not None:
             model_args["lora_r"] = lora_r
+        if backbone is not None:
+            if backbone not in BACKBONES:
+                raise typer.BadParameter(f"--backbone {backbone}: choose from {list(BACKBONES)}")
+            model_args["backbone"], spec["image_norm"] = BACKBONES[backbone]
+        if meteo_only:
+            if fusion is not None or backbone is not None or no_meteo_skip:
+                raise typer.BadParameter("--meteo-only has no fusion, backbone or skip to set")
+            model_args["use_image"] = spec["use_image"] = spec["augment"] = False
+        if no_meteo_skip:
+            model_args["meteo_skip"] = False
         if dice_weight is not None:
             model_args["dice_weight"] = dice_weight
         if meteo_init is not None:
             if not meteo_init.exists():
                 raise typer.BadParameter(f"--meteo-init {meteo_init} does not exist")
             model_args["meteo_init"] = str(meteo_init)
-    elif fusion is not None or lora_r is not None or dice_weight is not None or meteo_init:
-        raise typer.BadParameter("--fusion, --lora-r and --dice-weight apply to nile_vit only")
+    elif any(
+        (fusion, backbone, meteo_only, no_meteo_skip, meteo_init, lora_r is not None,
+         dice_weight is not None)
+    ):  # fmt: skip
+        raise typer.BadParameter("the Nile-ViT options apply to nile_vit only")
     if focal_gamma is not None:
         spec["focal_gamma"] = focal_gamma
 
@@ -200,6 +233,7 @@ def main(
             "n_val": len(val_ds),
         },
     )
+    seed_everything(seed)  # before build: the new layers' initial weights depend on it too
     net = build(model, model_args)
     trainable, frozen = count_parameters(net)
     typer.echo(
@@ -207,9 +241,14 @@ def main(
         f"train {len(train_ds)}, val {len(val_ds)}"
     )
 
-    summary = fit(net, train_ds, val_ds, cfg, log=typer.echo)
     run_dir = out_dir / run_name
-    load_best(net, run_dir)
+    if eval_checkpoint is None:
+        summary = fit(net, train_ds, val_ds, cfg, log=typer.echo)
+        load_best(net, run_dir)
+    else:
+        run_dir.mkdir(parents=True, exist_ok=True)
+        load_best(net, eval_checkpoint.parent, eval_checkpoint.name)
+        summary = {"best_val_macro_f1": None, "best_epoch": None}
 
     results = {
         "run_name": run_name,
@@ -218,14 +257,21 @@ def main(
         "best_val_macro_f1": summary["best_val_macro_f1"],
         "best_epoch": summary["best_epoch"],
         "trainable_params": trainable,
+        "seed": seed,
+        "model_args": model_args,
+        "complete": max_steps_per_epoch is None,
         "splits": {},
     }
+    import numpy as np
     import torch
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    net.to(device)
     for split in EVAL_SPLITS[protocol]:
         ds = nc.NileCompound(source, split, **common)
-        r = evaluate(net, ds, cfg, device, max_steps=max_steps_per_epoch)
+        samples: dict = {}
+        r = evaluate(net, ds, cfg, device, max_steps=max_steps_per_epoch, per_sample=samples)
+        np.savez_compressed(run_dir / f"{split}_samples.npz", **samples)
         results["splits"][split] = {"n": len(ds), **r}
         typer.echo(
             f"{split}: macro-F1 {r['macro_f1']:.4f}  compound F1 {r['f1'][3]:.4f}  "

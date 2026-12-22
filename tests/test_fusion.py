@@ -102,8 +102,8 @@ def test_meteo_skip_reaches_every_pixel() -> None:
 
 
 def test_unknown_fusion_rejected() -> None:
-    with pytest.raises(ValueError, match="early_concat"):
-        _model(fusion="early_concat")
+    with pytest.raises(ValueError, match="choose from"):
+        _model(fusion="mid_concat")
 
 
 def test_prd_parameter_budget() -> None:
@@ -205,3 +205,93 @@ def test_meteo_init_needs_lstm_encoder(tmp_path: Path) -> None:
     torch.save({"model": LSTMMeteo().state_dict()}, tmp_path / "best.pt")
     with pytest.raises(ValueError, match="meteo_encoder: lstm"):
         _model(meteo_init=str(tmp_path / "best.pt"))
+
+
+@pytest.mark.parametrize("fusion", ["cross_attn", "early_concat"])
+def test_clay_backbone(fusion: str) -> None:
+    """Clay v1 (random weights): same output shape, LoRA on its 12 blocks, only adapters train."""
+    torch.manual_seed(0)
+    model = _model(backbone="timm_clay_v1_base", fusion=fusion).train()
+    adapted = {n.rsplit(".lora_A", 1)[0] for n, _ in model.named_parameters() if ".lora_A" in n}
+    assert len(adapted) == 36  # to_qkv + two MLP layers, 12 blocks
+    batch = _batch(1)
+    assert model.image_tokens(batch["image"]).shape == (1, 196, 768)
+    logits = model(batch)
+    assert logits.shape == (1, 4, 224, 224)
+    model.loss(logits, batch).backward()
+    for name, p in model.named_parameters():
+        assert (p.grad is not None) == p.requires_grad, name
+        if name.startswith("backbone.") and "lora_" not in name:
+            assert not p.requires_grad, name
+
+
+def test_early_concat_enters_at_the_patch_embedding() -> None:
+    """Zero-initialised it changes nothing; with weights, meteo changes the image tokens."""
+    model = _model(fusion="early_concat", meteo_skip=False).eval()
+    batch = _batch(1)
+    other = {**batch, "meteo": batch["meteo"] + 1}
+    with torch.no_grad():
+        assert torch.equal(model(batch), model(other))
+        torch.nn.init.normal_(model.fusion.to_embed.weight, std=0.02)
+        assert not torch.allclose(model(batch), model(other))
+    assert model._offset is None  # never leaks into a later call
+
+
+def test_meteo_only_control(tmp_path: Path) -> None:
+    """No image path at all; warm-started it is exactly the LSTM baseline."""
+    from nilevit.models.baselines import LSTMMeteo
+
+    lstm = LSTMMeteo().eval()
+    torch.save({"model": lstm.state_dict()}, tmp_path / "best.pt")
+    model = _model(use_image=False, meteo_encoder="lstm", meteo_dim=128, meteo_layers=2,
+                   meteo_init=str(tmp_path / "best.pt"))  # fmt: skip
+    assert set(param_budget(model)) == {"meteo", "aux_head", "total", "frozen"}
+    batch = _batch(2)
+    del batch["image"]
+    with torch.no_grad():
+        assert torch.allclose(model.eval()(batch), lstm(batch), atol=1e-6)
+    logits = model.train()(batch)
+    model.loss(logits, batch).backward()
+    assert all(p.grad is not None for p in model.parameters())
+
+
+def test_script_controls_write_samples(release: Path, tmp_path: Path) -> None:  # noqa: F811
+    """The meteo-only run trains, saves per-patch confusions that add up to its scores, and
+    its checkpoint scores the same through --eval-checkpoint."""
+    import numpy as np
+    from typer.testing import CliRunner
+
+    from nilevit.eval.bootstrap import f1_scores
+    from nilevit.models.baselines import LSTMMeteo
+
+    module = _load_script()
+    torch.save({"model": LSTMMeteo().state_dict()}, tmp_path / "lstm.pt")
+    base = (
+        f"--source {release} --num-workers 0 --batch-size 2 --out-dir {tmp_path / 'runs'} "
+        f"--class-weights {REPO_ROOT / 'configs' / 'class_weights_v1.json'} "
+        f"--meteo-norm {REPO_ROOT / 'configs' / 'meteo_norm_v1.json'} "
+    )
+    nile = (
+        f"nile_vit --config {REPO_ROOT / 'configs/model/nile_vit_v0_lstm.yaml'} --meteo-only "
+        f"--epochs 1 --meteo-init {tmp_path / 'lstm.pt'} "
+    )
+    runs = [
+        nile + "--run-name mo",
+        nile + f"--run-name again --eval-checkpoint {tmp_path / 'runs/mo/best.pt'}",
+        f"lstm_meteo --run-name base --eval-checkpoint {tmp_path / 'lstm.pt'}",
+    ]
+    scores = {}
+    for args in runs:
+        result = CliRunner().invoke(module.app, (base + args).split())
+        assert result.exit_code == 0, result.output
+        name = args.split("--run-name ")[1].split()[0]
+        folder = tmp_path / "runs" / name
+        out = json.loads((folder / "results.json").read_text())
+        assert out["complete"]
+        with np.load(folder / "test_samples.npz") as z:
+            assert len(z["sample_id"]) == len(z["confusion"]) == out["splits"]["test"]["n"]
+            macro, compound = f1_scores(z["confusion"].sum(axis=0))
+        assert macro == pytest.approx(out["splits"]["test"]["macro_f1"])
+        assert compound == pytest.approx(out["splits"]["test"]["f1"][3])
+        scores[name] = macro
+    assert scores["mo"] == scores["again"]

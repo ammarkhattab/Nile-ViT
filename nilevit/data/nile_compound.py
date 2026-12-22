@@ -61,11 +61,20 @@ class Norm:
 
 PRITHVI_NORM = Norm(PRITHVI_MEAN, PRITHVI_STD)
 
+# Clay v1 (configs/metadata.yaml, tag v1.0, sentinel-2-l2a): blue, green, red, nir08, swir16,
+# swir22. Clay v1 has no HLS entry; Sentinel-2 L2A is the closest (reflectance x10000, as HLS).
+CLAY_NORM = Norm(
+    (1105.0, 1355.0, 1552.0, 2785.0, 2388.0, 1835.0),
+    (1809.0, 1757.0, 1888.0, 1648.0, 1470.0, 1379.0),
+)
+
 
 def load_image_norm(kind: str | Path = "prithvi") -> Norm:
-    """``"prithvi"`` or a JSON file with ``{"mean": [6], "std": [6]}``."""
+    """``"prithvi"``, ``"clay"`` or a JSON file with ``{"mean": [6], "std": [6]}``."""
     if str(kind) == "prithvi":
         return PRITHVI_NORM
+    if str(kind) == "clay":
+        return CLAY_NORM
     data = json.loads(Path(kind).read_text(encoding="utf-8"))
     return Norm(tuple(map(float, data["mean"])), tuple(map(float, data["std"])))
 

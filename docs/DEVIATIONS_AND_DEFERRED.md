@@ -93,9 +93,19 @@ Columns used below:
 | G3 | 5.1 step 2 meteo input = values + Time2Vec | Values + **validity flags** + Time2Vec (22 inputs) | About 1 in 10 meteo values is missing; the LSTM baseline also gets the flags | Yes | ✅ |
 | G4 | 6.2 LR 1e-3; 5.1 cross-attn block | LR **5e-4**; the fusion block has a 1x-width feed-forward after the cross-attention | Stability of the 4-layer meteo Transformer; keeps trainable params at 11.5 M inside the 5.4 budget [9 M, 12 M] | Yes | ✅ |
 | G5 | 6.1 two-stage training with cached embeddings | **End-to-end** LoRA training on Colab (no embedding cache) | Colab L4/A100 fits Prithvi-300M + LoRA directly; caching would freeze LoRA and drop augmentation | Yes | ✅ |
-| G6 | 5.1 fusion options include `early_concat` | Not implemented in v0 (raises) | Needs the backbone retrained; left to M8 if wanted | Yes | ✅ |
+| G6 | 5.1 fusion options include `early_concat` | Not implemented in v0; **added in M8** (see H1) | Needed the backbone's input changed | Yes | ✅ |
 | G7 | 5.1 step 2 meteo encoder = 4-layer Transformer + Time2Vec | Option `meteo_encoder: lstm` (the M6 baseline's 2-layer LSTM), optionally **warm-started from the LSTM baseline checkpoint** (`--meteo-init`), image head zero-initialised so training starts from the LSTM's predictions (`configs/model/nile_vit_v0_lstm.yaml`) | M7 runs 1-2: the Transformer branch alone scores 0.506 test macro-F1 vs the LSTM's 0.556, while imagery adds ~+0.015. If warm-started, the paper must say the fused model is staged on top of the baseline | Yes (config) | ⚠️ paper must say so if used |
 | G8 | Fused model expected to gain from imagery (PRD 2.1) | **Imagery adds ≈ 0** in v0: run 3a fused 0.582 vs its meteo head alone 0.584 (test macro-F1); runs 1-2 the same pattern | The M7 gain over the LSTM is the training recipe (focal + Dice + aux, warm start), not fusion. Closed M7 with disclosure (Ammar, 2026-12-20); M8 must measure the imagery contribution with seeds and a meteo-only control | n/a | ⚠️ must be in the paper |
+
+### H. Ablations (PRD 13, M8)
+
+| ID | PRD | What we did | Why / consequence | Reversible | Disclosed |
+|---|---|---|---|---|---|
+| H1 | 5.1 `early_concat`: concat at the input, "requires retraining backbone" | The raw 90-day series (values + flags) enters as spatially constant extra input channels, which equals a **linear map added to every patch embedding**. Zero-initialised; the backbone adapts through **LoRA only**, it is not retrained. No fusion after the backbone | Keeps the arm comparable with the others. The paper must not call it a fully retrained early-fusion model | Yes | ⚠️ paper must describe it |
+| H2 | Secondary backbone Clay v1, usage unspecified | TerraTorch `clay_v1_base` + LoRA r=16 on its attention and MLP layers. HLS bands normalised with **Clay's Sentinel-2 L2A statistics** (v1 has none for HLS), GSD 30 m, date and location left at zero (Prithvi gets neither). Its 28×28 tokens are mean-pooled to 14×14 | Same modules after the backbone in both cases. Clay is ViT-Base (768) and Prithvi ViT-Large (1024), so backbone and size are confounded | Yes | ⚠️ paper must say so |
+| H3 | 5.3 "disable [the aux head] in ablation runs" | Aux loss and meteo skip **stay on**; every arm uses the run 3a recipe (warm start, focal + Dice + aux). Two controls added: **meteo-only** under the same loss, and **no skip** (Ammar, 2026-12-21) | The ablations then describe the model that passed M7. All seeds share one LSTM checkpoint, so the seed SD leaves out the LSTM's own variation | Yes (flags) | ⚠️ paper must say so |
+| H4 | 7.3 "per-tile" paired bootstrap | Resampling unit = **MGRS tile**, scores averaged over seeds | Patches in a tile share scenes, weather and label cells; resampling patches would make the intervals too narrow | Yes | ✅ |
+| H5 | Seed logged on every run | Runs before M8 seeded training but **not the initial weights** of the new layers (the model was built before the seed was set). Fixed for M8; run 3a is reused as the first cross-attention seed | Runs before M8 are not bit-reproducible from their seed; their scores stand | n/a | ✅ |
 ---
 
 ## Part 2: Not implemented, deferred, or left for later
@@ -137,7 +147,7 @@ No forward motion past a gate, so these are pending, not late:
 - **M5:** HF dataset publish (`08_publish_hf_dataset.py`), the complete data card (`docs/DATA_CARD.md`, draft now exists), and licences for each source.
 - **M6:** the 5 baselines, the dataset loader / DataModule, W&B logging.
 - **M7:** fusion module (`nilevit/models/fusion.py`), meteo encoder, `test_param_count`, `test_fusion_shapes`.
-- **M8:** ablations, including the Clay v1 backbone.
+- **M8:** code built (section H); the runs are pending.
 - **M9:** R5 (data ready through `temporal_split`) and R6 (blocked by X1).
 - **M10:** R7 lead time, which needs the **curated event list** (`data/events/curated_events_v1.json`, PRD Q6 still open) and must allow for the up-to-15-day label lag (B4).
 - **M11–M13:** demo, paper, release. CI (`ci.yml`), `Makefile` repro targets and `MODEL_CARD.md` are also outstanding.

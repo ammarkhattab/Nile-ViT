@@ -21,7 +21,7 @@ import numpy as np
 import torch
 from torch.utils.data import DataLoader
 
-from nilevit.eval.metrics import SegmentationMetrics, flat_metrics
+from nilevit.eval.metrics import SegmentationMetrics, flat_metrics, sample_confusions
 from nilevit.train.losses import segmentation_loss
 
 TENSOR_KEYS = ("image", "image_valid", "label", "meteo", "meteo_valid")
@@ -123,10 +123,22 @@ def make_loader(dataset, cfg: TrainConfig, *, shuffle: bool) -> DataLoader:
 
 
 @torch.no_grad()
-def evaluate(model, dataset, cfg: TrainConfig, device: torch.device, max_steps=None) -> dict:
+def evaluate(
+    model,
+    dataset,
+    cfg: TrainConfig,
+    device: torch.device,
+    max_steps=None,
+    *,
+    per_sample: dict | None = None,
+) -> dict:
     """Scores on ``dataset``. For Nile-ViT the result also carries ``meteo_head``: the same
-    metrics for its meteo-only patch logits alone, which shows what the imagery adds."""
+    metrics for its meteo-only patch logits alone, which shows what the imagery adds.
+
+    Pass an empty dict as ``per_sample`` to also collect ``sample_id``, ``confusion`` (N, 4, 4)
+    and, for Nile-ViT, ``confusion_meteo_head``: the input of the paired bootstrap."""
     model.eval()
+    rows: dict[str, list] = {"sample_id": [], "confusion": [], "confusion_meteo_head": []}
     metrics = SegmentationMetrics()
     meteo = SegmentationMetrics() if hasattr(model, "aux_logits") else None
     use_amp = cfg.amp and device.type == "cuda"
@@ -138,12 +150,22 @@ def evaluate(model, dataset, cfg: TrainConfig, device: torch.device, max_steps=N
         with torch.autocast(device.type, dtype=dtype, enabled=use_amp):
             logits = model(batch)
         metrics.update(logits.float(), batch["label"])
+        if per_sample is not None:
+            rows["sample_id"] += batch["sample_id"]
+            rows["confusion"].append(sample_confusions(logits.float(), batch["label"]))
         if meteo is not None and model.aux_logits is not None:
             aux = model.aux_logits.float()[:, :, None, None].expand_as(logits)
             meteo.update(aux, batch["label"])
+            if per_sample is not None:
+                rows["confusion_meteo_head"].append(sample_confusions(aux, batch["label"]))
     result = metrics.compute()
     if meteo is not None:
         result["meteo_head"] = meteo.compute()
+    if per_sample is not None:
+        per_sample["sample_id"] = np.asarray(rows["sample_id"])
+        for key in ("confusion", "confusion_meteo_head"):
+            if rows[key]:
+                per_sample[key] = np.concatenate(rows[key]).astype(np.int32)
     return result
 
 
@@ -311,10 +333,12 @@ def checkpoint_state(model: torch.nn.Module) -> dict:
     }
 
 
-def load_best(model: torch.nn.Module, run_dir: str | Path) -> torch.nn.Module:
+def load_best(
+    model: torch.nn.Module, run_dir: str | Path, name: str = "best.pt"
+) -> torch.nn.Module:
     """Restore the weights saved by ``fit`` (frozen backbone weights are not stored; LoRA
     adapters are)."""
-    state = torch.load(Path(run_dir) / "best.pt", map_location="cpu", weights_only=False)
+    state = torch.load(Path(run_dir) / name, map_location="cpu", weights_only=False)
     missing, unexpected = model.load_state_dict(state["model"], strict=False)
     bad = [k for k in missing if not k.startswith("backbone.") or "lora_" in k]
     if bad or unexpected:

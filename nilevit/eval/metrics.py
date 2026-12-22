@@ -66,6 +66,19 @@ def scores_from_confusion(cm: np.ndarray) -> dict:
     }
 
 
+def sample_confusions(output, target, *, ignore_index: int = LABEL_NODATA) -> np.ndarray:
+    """(B, C, H, W) scores + (B, H, W) target -> (B, C, C) confusion matrix per sample (rows =
+    target). Summed over samples it equals ``SegmentationMetrics.confusion``; kept per sample
+    it is all the paired bootstrap needs (``nilevit.eval.bootstrap``)."""
+    scores, tgt = _np(output), _np(target).astype(np.int64)
+    b, c = scores.shape[:2]
+    pred = scores.argmax(axis=1)
+    keep = tgt != ignore_index
+    sample = np.broadcast_to(np.arange(b)[:, None, None], tgt.shape)[keep]
+    idx = (sample * c + tgt[keep]) * c + pred[keep]
+    return np.bincount(idx, minlength=b * c * c).reshape(b, c, c)
+
+
 def average_precision_from_bins(pos: np.ndarray, neg: np.ndarray) -> float:
     """AP from per-bin positive/negative counts (bins in ascending score order)."""
     pos = np.asarray(pos, dtype=np.float64)[::-1]
